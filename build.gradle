@@ -101,14 +101,70 @@ if (project.hasProperty('xbedHeadless')) {
         def srgToMcp = genSrgs.srgToMcp
 
         def deobf = tasks.create('deobfReplayMod') {
-            description = '把 ReplayMod 生产 jar 从 SRG 重映射到 MCP 名，供 dev/无头环境加载'
+            description = '把 ReplayMod 生产 jar 从 SRG 重映射到 MCP 名，并改写 refmap，供 dev/无头环境加载'
             dependsOn genSrgs
             inputs.file rmSrc
             inputs.file srgToMcp
             outputs.file rmDeobf
             doLast {
                 rmDeobf.parentFile.mkdirs()
-                // SpecialSource 由 ForgeGradle 自带（shaded），无需额外依赖
+
+                // ---- 1. 解析 srg→mcp 映射 ----
+                def methodByKey = [:]     // "owner/srgName(desc)ret" -> mcpName
+                def fieldByKey = [:]      // "owner/srgField" -> mcpField
+                def methodsBySrg = [:]    // srgName -> [[owner, desc, mcp, mcpDesc], ...]
+                def fieldsBySrg = [:]     // srgField -> [[owner, mcp], ...]
+                srgToMcp.eachLine('UTF-8') { String line ->
+                    if (line.startsWith('MD: ')) {
+                        String[] p = line.substring(4).trim().split('\\s+')
+                        if (p.length >= 4) {
+                            int i = p[0].lastIndexOf('/')
+                            String owner = p[0].substring(0, i)
+                            String srg = p[0].substring(i + 1)
+                            methodByKey[owner + '/' + srg + p[1]] = p[2]
+                            (methodsBySrg[srg] ?: (methodsBySrg[srg] = [])).add(
+                                    [owner: owner, desc: p[1], mcp: p[2], mcpDesc: p[3]])
+                        }
+                    } else if (line.startsWith('FD: ')) {
+                        String[] p = line.substring(4).trim().split('\\s+')
+                        if (p.length >= 2) {
+                            int i = p[0].lastIndexOf('/')
+                            String owner = p[0].substring(0, i)
+                            String srg = p[0].substring(i + 1)
+                            fieldByKey[owner + '/' + srg] = p[1]
+                            (fieldsBySrg[srg] ?: (fieldsBySrg[srg] = [])).add([owner: owner, mcp: p[1]])
+                        }
+                    }
+                }
+                def SRG = ~/^(func|field)_\d+_.*/
+
+                def mapMethodRef = { String v ->
+                    def m = (v =~ /^L([^;]+);([^(]+)(\(.*)$/)
+                    if (!m.matches()) {
+                        return null
+                    }
+                    String owner = m.group(1)
+                    String name = m.group(2)
+                    String desc = m.group(3)
+                    String mapped = methodByKey[owner + '/' + name + desc]
+                    if (mapped == null && SRG.matcher(name).matches()) {
+                        def cands = (methodsBySrg[name] ?: []).findAll { it.desc == desc }
+                        if (cands.size() == 1) {
+                            mapped = cands[0].mcp
+                        }
+                    }
+                    return mapped == null ? null : "L${owner};${mapped}${desc}"
+                }
+                def mapFieldRef = { String v ->
+                    def m = (v =~ /^([A-Za-z0-9_$]+):(.+)$/)
+                    if (!m.matches()) {
+                        return null
+                    }
+                    def cands = (fieldsBySrg[m.group(1)] ?: [])
+                    return cands.size() == 1 ? "${cands[0].mcp}:${m.group(2)}" : null
+                }
+
+                // ---- 2. SpecialSource 整体重映射（引用 + owner 匹配的声明） ----
                 def mapping = new net.md_5.specialsource.JarMapping()
                 mapping.loadMappings(srgToMcp)
                 def jar = net.md_5.specialsource.Jar.init(rmSrc)
@@ -125,7 +181,209 @@ if (project.hasProperty('xbedHeadless')) {
                 } finally {
                     jar.close()
                 }
-                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名: ${rmDeobf.absolutePath}")
+
+                // ---- 3. 读回 jar，准备改写 refmap ----
+                def order = []
+                def entries = [:]
+                def zip = new java.util.zip.ZipFile(rmDeobf)
+                try {
+                    java.util.Collections.list(zip.entries()).each { e ->
+                        if (!e.directory) {
+                            order << e.name
+                            entries[e.name] = zip.getInputStream(e).bytes
+                        }
+                    }
+                } finally {
+                    zip.close()
+                }
+
+                def gson = new com.google.gson.GsonBuilder().disableHtmlEscaping().create()
+                def refmaps = [:]
+                order.findAll { it.endsWith('.refmap.json') }.each { n ->
+                    refmaps[n] = gson.fromJson(new String(entries[n], 'UTF-8'), com.google.gson.JsonObject.class)
+                }
+
+                // ---- 4. 已有 refmap：value（目标侧）SRG → MCP，key 保持与字节码一致 ----
+                def existingKeys = [:]
+                refmaps.each { String n, com.google.gson.JsonObject root ->
+                    def mappings = root.getAsJsonObject('mappings')
+                    if (mappings == null) {
+                        return
+                    }
+                    mappings.entrySet().each { clsEntry ->
+                        def obj = clsEntry.value
+                        if (!obj.isJsonObject()) {
+                            return
+                        }
+                        def keys = existingKeys[clsEntry.key] ?: (existingKeys[clsEntry.key] = [] as Set)
+                        obj.entrySet().toList().each { kv ->
+                            keys << kv.key.split('\\(')[0]
+                            if (kv.value.isJsonPrimitive()) {
+                                String v = kv.value.asString
+                                String mapped = mapMethodRef(v) ?: mapFieldRef(v)
+                                if (mapped != null) {
+                                    obj.addProperty(kv.key, mapped)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- 5. 给「SRG 字面量声明 / 注解字符串」补 refmap 条目 ----
+                // mixin 类里以 SRG 字面量声明的 @Shadow 等成员，refmap 里没有 key；
+                // 生产环境靠 SRG 名直接命中，dev 环境必须靠 refmap 映射到 MCP 名。
+                def ASM = org.objectweb.asm.Opcodes.ASM5
+                def synthesized = [:]
+                def addEntry = { String cn, String key, String value ->
+                    def map = synthesized[cn] ?: (synthesized[cn] = [:])
+                    if (!map.containsKey(key)) {
+                        map[key] = value
+                    }
+                }
+
+                entries.each { String name, byte[] bytes ->
+                    if (!name.endsWith('.class')) {
+                        return
+                    }
+                    def strings = []
+                    def declared = []
+                    def collector = new org.objectweb.asm.AnnotationVisitor(ASM) {
+                        void visit(String n, Object value) {
+                            if (value instanceof String) {
+                                strings << value
+                            }
+                        }
+
+                        org.objectweb.asm.AnnotationVisitor visitArray(String n) { return this }
+
+                        org.objectweb.asm.AnnotationVisitor visitAnnotation(String n, String d) { return this }
+                    }
+                    def reader = new org.objectweb.asm.ClassReader(bytes)
+                    reader.accept(new org.objectweb.asm.ClassVisitor(ASM) {
+                        org.objectweb.asm.AnnotationVisitor visitAnnotation(String d, boolean visible) {
+                            return collector
+                        }
+
+                        org.objectweb.asm.FieldVisitor visitField(int a, String n, String d, String s, Object v) {
+                            declared << [kind: 'field', name: n, desc: d]
+                            return new org.objectweb.asm.FieldVisitor(ASM) {
+                                org.objectweb.asm.AnnotationVisitor visitAnnotation(String dd, boolean vis) {
+                                    return collector
+                                }
+                            }
+                        }
+
+                        org.objectweb.asm.MethodVisitor visitMethod(int a, String n, String d, String s, String[] ex) {
+                            declared << [kind: 'method', name: n, desc: d]
+                            return new org.objectweb.asm.MethodVisitor(ASM) {
+                                org.objectweb.asm.AnnotationVisitor visitAnnotation(String dd, boolean vis) {
+                                    return collector
+                                }
+                            }
+                        }
+                    }, org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG
+                            | org.objectweb.asm.ClassReader.SKIP_FRAMES)
+
+                    String cn = reader.getClassName()
+                    def keys = existingKeys[cn] ?: ([] as Set)
+
+                    declared.each { m ->
+                        if (!SRG.matcher(m.name).matches() || keys.contains(m.name)) {
+                            return
+                        }
+                        if (m.kind == 'method') {
+                            def cands = (methodsBySrg[m.name] ?: []).findAll { it.desc == m.desc }
+                            if (cands.size() == 1) {
+                                String value = "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}"
+                                addEntry(cn, m.name + m.desc, value)
+                                addEntry(cn, m.name, value)
+                            }
+                        } else {
+                            def cands = (fieldsBySrg[m.name] ?: [])
+                            if (cands.size() == 1) {
+                                String value = "${cands[0].mcp}:${m.desc}"
+                                addEntry(cn, m.name, value)
+                                addEntry(cn, m.name + ':' + m.desc, value)
+                            }
+                        }
+                    }
+
+                    strings.each { String s ->
+                        if (keys.contains(s)) {
+                            return
+                        }
+                        def mref = (s =~ /^L([^;]+);([^(]+)(\(.*)$/)
+                        if (mref.matches()) {
+                            String owner = mref.group(1)
+                            String name = mref.group(2)
+                            String desc = mref.group(3)
+                            if (SRG.matcher(name).matches()) {
+                                String mapped = methodByKey[owner + '/' + name + desc]
+                                if (mapped != null) {
+                                    addEntry(cn, s, "L${owner};${mapped}${desc}")
+                                }
+                            }
+                            return
+                        }
+                        def nref = (s =~ /^([A-Za-z0-9_$]+)(\(.*)$/)
+                        if (nref.matches()) {
+                            String name = nref.group(1)
+                            if (SRG.matcher(name).matches()) {
+                                def cands = (methodsBySrg[name] ?: []).findAll { it.desc == nref.group(2) }
+                                if (cands.size() == 1) {
+                                    addEntry(cn, s, "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}")
+                                }
+                            }
+                            return
+                        }
+                        if (SRG.matcher(s).matches()) {
+                            def cands = (methodsBySrg[s] ?: [])
+                            if (cands.size() == 1) {
+                                addEntry(cn, s, "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}")
+                            }
+                        }
+                    }
+                }
+
+                int added = 0
+                synthesized.each { String cn, Map map ->
+                    refmaps.each { String n, com.google.gson.JsonObject root ->
+                        def mappings = root.getAsJsonObject('mappings')
+                        if (mappings == null) {
+                            return
+                        }
+                        def obj = mappings.getAsJsonObject(cn)
+                        if (obj == null) {
+                            obj = new com.google.gson.JsonObject()
+                            mappings.add(cn, obj)
+                        }
+                        map.each { k, v ->
+                            if (!obj.has(k)) {
+                                obj.addProperty(k, v)
+                                added++
+                            }
+                        }
+                    }
+                }
+
+                // ---- 6. 写回 jar ----
+                def tmp = new File(rmDeobf.parentFile, rmDeobf.name + '.tmp')
+                def zos = new java.util.zip.ZipOutputStream(new FileOutputStream(tmp))
+                try {
+                    order.each { String n ->
+                        byte[] data = refmaps.containsKey(n)
+                                ? gson.toJson(refmaps[n]).getBytes('UTF-8') : entries[n]
+                        zos.putNextEntry(new java.util.zip.ZipEntry(n))
+                        zos.write(data)
+                        zos.closeEntry()
+                    }
+                } finally {
+                    zos.close()
+                }
+                java.nio.file.Files.move(tmp.toPath(), rmDeobf.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+
+                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名并改写 refmap（补 ${added} 条）: ${rmDeobf.absolutePath}")
             }
         }
 
@@ -147,11 +405,7 @@ if (project.hasProperty('xbedHeadless')) {
                     '-Dxbed.test.host=127.0.0.1',
                     '-Dxbed.test.port=25565',
                     '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
-                    '-Dfml.noGrab=true',
-                    // refmap 里仍是 SRG 名，交给 Mixin 用同一份 srg→mcp 映射重映射
-                    '-Dmixin.env.remapRefMap=true',
-                    "-Dmixin.env.refMapRemappingFile=${srgToMcp.absolutePath}",
-                    '-Dmixin.env.refMapRemappingEnv=searge'
+                    '-Dfml.noGrab=true'
             t.systemProperty 'java.awt.headless', 'false'
             t.maxHeapSize = '2G'
         }
