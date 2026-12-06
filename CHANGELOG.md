@@ -34,3 +34,7 @@
 ### Docs
 
 - 核验 1.12.2 录制生命周期、三种标记语义、分段状态机与后处理时序；给出三场连续比赛的标记轨迹、反射清单与 P0-B 实测清单（源码 6ad5bdf / jar 2.6.24 sha256 98ad0d9d）
+
+### CI
+
+- 新增 p0-headless workflow（xvfb + llvmpipe + 本地 1.12.2 服务端 + 官方 ReplayMod）、TestMode 注入三场比赛、assert_p0b.py 断言三份独立 .mcpr

@@ -79,6 +79,20 @@ test {
     }
 }
 
+// 无头验收（P0-B）：只在显式 -PxbedHeadless 时给 runClient 注入测试开关，
+// 避免影响正常开发时的手动运行。
+if (project.hasProperty('xbedHeadless')) {
+    tasks.matching { it.name == 'runClient' }.all { t ->
+        t.jvmArgs '-Dxbed.testmode=1',
+                '-Dxbed.test.host=127.0.0.1',
+                '-Dxbed.test.port=25565',
+                '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
+                '-Dfml.noGrab=true'
+        t.systemProperty 'java.awt.headless', 'false'
+        t.maxHeapSize = '2G'
+    }
+}
+
 // 便于 CI 与本地快速核对产物
 task printVersion {
     doLast {
