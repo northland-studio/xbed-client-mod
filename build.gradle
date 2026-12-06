@@ -125,9 +125,15 @@ if (project.hasProperty('xbedHeadless')) {
                             int i = p[0].lastIndexOf('/')
                             String owner = p[0].substring(0, i)
                             String srg = p[0].substring(i + 1)
-                            methodByKey[owner + '/' + srg + p[1]] = p[2]
+                            // 右侧可能写成 owner/mcpName（FG 生成的 srg-mcp.srg 就是这样），只取方法名
+                            String mcp = p[2]
+                            int j = mcp.lastIndexOf('/')
+                            if (j >= 0) {
+                                mcp = mcp.substring(j + 1)
+                            }
+                            methodByKey[owner + '/' + srg + p[1]] = mcp
                             (methodsBySrg[srg] ?: (methodsBySrg[srg] = [])).add(
-                                    [owner: owner, desc: p[1], mcp: p[2], mcpDesc: p[3]])
+                                    [owner: owner, desc: p[1], mcp: mcp, mcpDesc: p[3]])
                         }
                     } else if (line.startsWith('FD: ')) {
                         String[] p = line.substring(4).trim().split('\\s+')
@@ -135,8 +141,13 @@ if (project.hasProperty('xbedHeadless')) {
                             int i = p[0].lastIndexOf('/')
                             String owner = p[0].substring(0, i)
                             String srg = p[0].substring(i + 1)
-                            fieldByKey[owner + '/' + srg] = p[1]
-                            (fieldsBySrg[srg] ?: (fieldsBySrg[srg] = [])).add([owner: owner, mcp: p[1]])
+                            String mcp = p[1]
+                            int j = mcp.lastIndexOf('/')
+                            if (j >= 0) {
+                                mcp = mcp.substring(j + 1)
+                            }
+                            fieldByKey[owner + '/' + srg] = mcp
+                            (fieldsBySrg[srg] ?: (fieldsBySrg[srg] = [])).add([owner: owner, mcp: mcp])
                         }
                     }
                 }
