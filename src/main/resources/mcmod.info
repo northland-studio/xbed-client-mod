@@ -1,0 +1,17 @@
+[
+  {
+    "modid": "xbedclient",
+    "name": "XBed Client Mod",
+    "description": "XBed 玄剑起床战争赛事证据自动采集客户端：自动录制比赛、采集日志并上传回放（P0 骨架阶段）",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "https://github.com/northland-studio/xbed-client-mod",
+    "updateUrl": "",
+    "authorList": ["Northland Studio"],
+    "credits": "XBed 赛事平台 / 玄剑公会",
+    "logoFile": "",
+    "screenshots": [],
+    "parent": "",
+    "dependencies": []
+  }
+]

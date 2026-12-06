@@ -1,0 +1,29 @@
+# Gradle / 构建产物
+.gradle/
+build/
+out/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# 运行目录（ForgeGradle run/ 与 Mod 本地数据）
+run/
+xbed/
+logs/
+crash-reports/
+
+# 证据文件不得入库
+*.mcpr
+*.log
+
+# 系统
+.DS_Store
+Thumbs.db

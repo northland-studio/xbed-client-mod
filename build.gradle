@@ -1,0 +1,86 @@
+// ---------------------------------------------------------------------------
+// XBed Client Mod —— Forge 1.12.2 构建脚本
+//
+// 固定基线（不得擅自改动）：
+//   Minecraft 1.12.2 / Forge 14.23.5.2864 / Java 8 / MCP snapshot 20171003
+//
+// 说明：
+//   1. ReplayMod 不作为编译期依赖被打包。Adapter 通过受控反射/官方 API 调用，
+//      运行期由用户自行安装官方 ReplayMod 1.12.2-2.6.24。
+//      详见 docs/REPLAYMOD-COMPAT.md。
+//   2. 正式构建一律在 GitHub Actions 上完成（docs/DEVELOPMENT.md）。
+// ---------------------------------------------------------------------------
+
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT'
+    }
+}
+
+apply plugin: 'net.minecraftforge.gradle.forge'
+apply plugin: 'maven-publish'
+
+version = "${mod_version}+mc${mc_version}"
+group = mod_group
+archivesBaseName = 'xbed-client'
+
+sourceCompatibility = JavaVersion.VERSION_1_8
+targetCompatibility = JavaVersion.VERSION_1_8
+
+minecraft {
+    version = "${mc_version}-${forge_version}"
+    runDir = 'run'
+    mappings = mcp_mappings
+    makeObfSourceJar = false
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testCompile 'junit:junit:4.12'
+}
+
+processResources {
+    inputs.property 'version', mod_version
+    inputs.property 'mcversion', mc_version
+
+    from(sourceSets.main.resources.srcDirs) {
+        include 'mcmod.info'
+        expand 'version': mod_version, 'mcversion': mc_version
+    }
+    from(sourceSets.main.resources.srcDirs) {
+        exclude 'mcmod.info'
+    }
+}
+
+jar {
+    manifest {
+        attributes(
+            'Implementation-Title': 'XBed Client Mod',
+            'Implementation-Version': mod_version,
+            'Specification-Vendor': 'Northland Studio',
+            'Specification-Version': '1.0'
+        )
+    }
+}
+
+test {
+    useJUnit()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+// 便于 CI 与本地快速核对产物
+task printVersion {
+    doLast {
+        println "${archivesBaseName}-${version}.jar"
+    }
+}

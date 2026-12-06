@@ -1,0 +1,22 @@
+# Changelog
+
+本项目所有值得注意的变更都记录在此文件。
+
+格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+每次功能/修复提交都应同步更新本文件（由 `scripts/commit-step.sh` 自动插入条目）。
+
+## [Unreleased]
+
+### Added
+
+- 初始化仓库与 Forge 1.12.2 工程骨架（Gradle 4.10.3 + ForgeGradle 2.3 + Java 8，版本常量锁定在 `gradle.properties`）
+- 新增 `top.xuanjian.xbed.XBedClient` 客户端 Mod 入口与 `mcmod.info` 元数据
+- 新增 GitHub Actions 构建流水线：JDK 8 编译、单元测试、产物 SHA-256、tag 触发 GitHub Release
+- 新增每步提交脚本 `scripts/commit-step.sh`（自动写入 CHANGELOG 并推送远端）
+- 新增文档：架构说明、ReplayMod 兼容性报告（占位）、API 对接契约（占位）、开发规范、安全声明
+
+### Notes
+
+- ReplayMod 不参与编译期依赖，也不被打包；后续由 Adapter 通过受控反射/官方 API 接入
+- 正式构建只在 CI 执行，本地环境不承担交付构建
