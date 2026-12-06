@@ -27,3 +27,6 @@ crash-reports/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 工具输出临时目录（不应入库）
+.tmp-tool-results/
