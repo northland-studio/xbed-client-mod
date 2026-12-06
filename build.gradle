@@ -82,30 +82,72 @@ test {
 // 无头验收（P0-B）：只在显式 -PxbedHeadless 时给 runClient 注入测试开关，
 // 避免影响正常开发时的手动运行。
 if (project.hasProperty('xbedHeadless')) {
-    tasks.matching { it.name == 'runClient' }.all { t ->
-        // ReplayMod 通过运行期 classpath 提供：不能放 run/mods，否则 FML 会把它
-        // 同时当「mods 目录容器」和「classpath 容器」扫描两次，报 DuplicateModsFound。
-        def rmJar = file('libs/replaymod-1.12.2-2.6.24.headless.jar')
-        if (rmJar.isFile()) {
-            t.classpath += files(rmJar)
+    // genSrgs 等映射任务由 ForgeGradle 在它自己的 afterEvaluate 里创建，
+    // 脚本正文阶段还查不到，必须等配置完成后再处理。
+    project.afterEvaluate {
+        def genSrgs = tasks.findByName('genSrgs')
+        if (genSrgs == null) {
+            throw new GradleException('[xbed] 找不到 genSrgs，无法把 ReplayMod 从 SRG 重映射到 MCP')
         }
-        t.jvmArgs '-Dxbed.testmode=1',
-                '-Dxbed.test.host=127.0.0.1',
-                '-Dxbed.test.port=25565',
-                '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
-                '-Dfml.noGrab=true'
-        // ReplayMod 是“生产环境 SRG 名 + refmap”的预编译 jar；dev 环境里目标类是 MCP 名，
-        // 必须让 Mixin 在运行期把 refmap 从 searge 重映射到 named，否则 @Shadow 找不到方法。
-        def srgTask = tasks.findByName('createSrgToMcp')
-        if (srgTask != null) {
-            t.dependsOn srgTask
-            t.jvmArgs "-Dmixin.env.remapRefMap=true",
-                    "-Dmixin.env.refMapRemappingFile=${file('build/createSrgToMcp/output.srg').absolutePath}"
-        } else {
-            logger.warn('[xbed] createSrgToMcp 不存在，ReplayMod 的 Mixin refmap 可能无法解析')
+
+        // ReplayMod 官方 jar 是「生产环境 SRG 名 + SRG refmap」的预编译产物，而 dev/无头环境的
+        // Minecraft 是 MCP 名：既要把类整体 SRG→MCP 重映射，也要让 Mixin 在运行期重映射 refmap，
+        // 否则先报 @Shadow 找不到方法，随后 ReplayMod 自身代码也会 NoSuchMethodError。
+        // （ForgeGradle 2.3 没有 createSrgToMcp 任务，映射来自 genSrgs.srgToMcp。）
+        def rmSrc = file('libs/replaymod-1.12.2-2.6.24.headless.jar')
+        def rmDeobf = file("$buildDir/replaymod/replaymod-1.12.2-2.6.24.deobf.jar")
+        def srgToMcp = genSrgs.srgToMcp
+
+        def deobf = tasks.create('deobfReplayMod') {
+            description = '把 ReplayMod 生产 jar 从 SRG 重映射到 MCP 名，供 dev/无头环境加载'
+            dependsOn genSrgs
+            inputs.file rmSrc
+            inputs.file srgToMcp
+            outputs.file rmDeobf
+            doLast {
+                rmDeobf.parentFile.mkdirs()
+                // SpecialSource 由 ForgeGradle 自带（shaded），无需额外依赖
+                def mapping = new net.md_5.specialsource.JarMapping()
+                mapping.loadMappings(srgToMcp)
+                def jar = net.md_5.specialsource.Jar.init(rmSrc)
+                try {
+                    def providers = new net.md_5.specialsource.provider.JointProvider()
+                    providers.add(new net.md_5.specialsource.provider.JarProvider(jar))
+                    mapping.setFallbackInheritanceProvider(providers)
+                    def remapper = new net.md_5.specialsource.JarRemapper(
+                            new net.md_5.specialsource.RemapperProcessor(null, mapping, null),
+                            mapping,
+                            new net.md_5.specialsource.RemapperProcessor(null, null,
+                                    new net.md_5.specialsource.AccessMap()))
+                    remapper.remapJar(jar, rmDeobf)
+                } finally {
+                    jar.close()
+                }
+                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名: ${rmDeobf.absolutePath}")
+            }
         }
-        t.systemProperty 'java.awt.headless', 'false'
-        t.maxHeapSize = '2G'
+
+        tasks.matching { it.name == 'runClient' }.all { t ->
+            // ReplayMod 通过运行期 classpath 提供：不能放 run/mods，否则 FML 会把它
+            // 同时当「mods 目录容器」和「classpath 容器」扫描两次，报 DuplicateModsFound。
+            if (rmSrc.isFile()) {
+                t.dependsOn deobf
+                t.classpath += files(rmDeobf)
+            } else {
+                logger.warn("[xbed] 未找到 ${rmSrc.name}，无头验收将没有 ReplayMod")
+            }
+            t.jvmArgs '-Dxbed.testmode=1',
+                    '-Dxbed.test.host=127.0.0.1',
+                    '-Dxbed.test.port=25565',
+                    '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
+                    '-Dfml.noGrab=true',
+                    // refmap 里仍是 SRG 名，交给 Mixin 用同一份 srg→mcp 映射重映射
+                    '-Dmixin.env.remapRefMap=true',
+                    "-Dmixin.env.refMapRemappingFile=${srgToMcp.absolutePath}",
+                    '-Dmixin.env.refMapRemappingEnv=searge'
+            t.systemProperty 'java.awt.headless', 'false'
+            t.maxHeapSize = '2G'
+        }
     }
 }
 
