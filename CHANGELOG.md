@@ -24,3 +24,7 @@
 ### Build
 
 - Forge 官方 maven 未发布 14.23.5.2854+ 的 1.12.2 userdev 包，编译期改用 2847 基线（同 1.12.2 API），运行期目标仍为 2864；偏差与备选方案记入 docs/DEVELOPMENT.md
+
+### Fixed
+
+- .gitignore 的运行目录规则改为锚定仓库根，此前 src/main/java/top/xuanjian/xbed 被 xbed/ 规则吞掉导致 jar 为空；CI 新增主类存在性断言

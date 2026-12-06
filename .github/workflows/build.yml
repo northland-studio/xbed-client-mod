@@ -46,8 +46,9 @@ jobs:
           set -e
           JAR=$(ls build/libs/*.jar | grep -v sources | head -1)
           echo "artifact: $JAR"
-          unzip -l "$JAR" | head -40
-          unzip -l "$JAR" | grep -q 'mcmod.info' || { echo "mcmod.info missing"; exit 1; }
+          unzip -l "$JAR"
+          unzip -l "$JAR" | grep -q 'mcmod.info' || { echo "::error::mcmod.info missing"; exit 1; }
+          unzip -l "$JAR" | grep -q 'top/xuanjian/xbed/XBedClient.class' || { echo "::error::主类缺失，检查源码是否入库或编译被跳过"; exit 1; }
 
       - name: Checksum
         run: |

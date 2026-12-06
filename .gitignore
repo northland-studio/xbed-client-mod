@@ -15,10 +15,10 @@ out/
 .project
 
 # 运行目录（ForgeGradle run/ 与 Mod 本地数据）
-run/
-xbed/
-logs/
-crash-reports/
+/run/
+/xbed/
+/logs/
+/crash-reports/
 
 # 证据文件不得入库
 *.mcpr
