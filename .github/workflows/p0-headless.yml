@@ -45,13 +45,15 @@ jobs:
           key: gradle-p0b-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-p0b-
 
-      - name: Prepare run dir + ReplayMod 2.6.24
+      - name: Prepare ReplayMod (headless copy)
         run: |
-          mkdir -p run/mods
-          curl -sSL -o run/mods/replaymod-1.12.2-2.6.24.jar \
+          mkdir -p libs
+          curl -sSL -o libs/replaymod-1.12.2-2.6.24.jar \
             https://cdn.modrinth.com/data/Nv2fQJo5/versions/V8x1l1js/replaymod-1.12.2-2.6.24.jar
-          echo "98ad0d9dcac1bb3d7a139444dec7c588c9b3e1e299db423d6ab4bc137769c122  run/mods/replaymod-1.12.2-2.6.24.jar" | sha256sum -c -
-          ls -la run/mods
+          python3 scripts/prepare_headless_replaymod.py \
+            libs/replaymod-1.12.2-2.6.24.jar \
+            libs/replaymod-1.12.2-2.6.24.headless.jar
+          ls -la libs
 
       - name: Start 1.12.2 vanilla server
         run: |

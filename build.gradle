@@ -83,6 +83,12 @@ test {
 // 避免影响正常开发时的手动运行。
 if (project.hasProperty('xbedHeadless')) {
     tasks.matching { it.name == 'runClient' }.all { t ->
+        // ReplayMod 通过运行期 classpath 提供：不能放 run/mods，否则 FML 会把它
+        // 同时当「mods 目录容器」和「classpath 容器」扫描两次，报 DuplicateModsFound。
+        def rmJar = file('libs/replaymod-1.12.2-2.6.24.headless.jar')
+        if (rmJar.isFile()) {
+            t.classpath += files(rmJar)
+        }
         t.jvmArgs '-Dxbed.testmode=1',
                 '-Dxbed.test.host=127.0.0.1',
                 '-Dxbed.test.port=25565',

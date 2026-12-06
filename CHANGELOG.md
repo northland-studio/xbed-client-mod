@@ -37,5 +37,6 @@
 
 ### CI
 
+- 修复 FML 重复扫描 run/mods 导致 DuplicateModsFound，以及 ASM 5.2 无法解析 META-INF/versions/9 类条目导致 jar 被忽略
 - 修复 LWJGL2 在 Xvfb 下枚举显示模式为空导致的 ArrayIndexOutOfBoundsException；补充 GL 库与 xrandr 诊断
 - 新增 p0-headless workflow（xvfb + llvmpipe + 本地 1.12.2 服务端 + 官方 ReplayMod）、TestMode 注入三场比赛、assert_p0b.py 断言三份独立 .mcpr
