@@ -48,6 +48,8 @@
 - 无头验收改为先把 ReplayMod 生产 jar 用 ForgeGradle 自带 SpecialSource 按 `genSrgs.srgToMcp` 整体 SRG→MCP 重映射，
   再让 Mixin 用同一份映射在运行期重映射 refmap（`mixin.env.remapRefMap` + `refMapRemappingFile` + `refMapRemappingEnv=searge`）；
   ForgeGradle 2.3 并无 `createSrgToMcp` 任务，此前只打警告导致 refmap 参数被静默跳过、客户端在 Mixin apply 阶段直接退出
+- ReplayMod 源 jar 从 `libs/` 移到 `ci-libs/`：ForgeGradle 会把 `libs` 整个目录加进 compile 配置，
+  未重映射的 SRG jar 会与重映射后的 jar 同时出现在客户端 classpath 上（实测扫到 3 个 coremod）
 - ReplayMod 以生产 SRG 名编译，dev 环境目标类为 MCP 名，需 -Dmixin.env.remapRefMap + createSrgToMcp 生成的 output.srg
 - 修复 FML 重复扫描 run/mods 导致 DuplicateModsFound，以及 ASM 5.2 无法解析 META-INF/versions/9 类条目导致 jar 被忽略
 - 修复 LWJGL2 在 Xvfb 下枚举显示模式为空导致的 ArrayIndexOutOfBoundsException；补充 GL 库与 xrandr 诊断

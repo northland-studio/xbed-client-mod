@@ -47,13 +47,15 @@ jobs:
 
       - name: Prepare ReplayMod (headless copy)
         run: |
-          mkdir -p libs
-          curl -sSL -o libs/replaymod-1.12.2-2.6.24.jar \
+          # 不能放 libs/：ForgeGradle 2.3 会把 libs 整个目录加进 compile 配置，
+          # 原始 SRG jar 会和重映射后的 jar 同时出现在客户端 classpath 上。
+          mkdir -p ci-libs
+          curl -sSL -o ci-libs/replaymod-1.12.2-2.6.24.jar \
             https://cdn.modrinth.com/data/Nv2fQJo5/versions/V8x1l1js/replaymod-1.12.2-2.6.24.jar
           python3 scripts/prepare_headless_replaymod.py \
-            libs/replaymod-1.12.2-2.6.24.jar \
-            libs/replaymod-1.12.2-2.6.24.headless.jar
-          ls -la libs
+            ci-libs/replaymod-1.12.2-2.6.24.jar \
+            ci-libs/replaymod-1.12.2-2.6.24.headless.jar
+          ls -la ci-libs
 
       - name: Start 1.12.2 vanilla server
         run: |

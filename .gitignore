@@ -34,3 +34,4 @@ Thumbs.db
 # 本地临时研究文件
 .tmp-rm/
 libs/
+ci-libs/

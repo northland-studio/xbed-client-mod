@@ -94,7 +94,9 @@ if (project.hasProperty('xbedHeadless')) {
         // Minecraft 是 MCP 名：既要把类整体 SRG→MCP 重映射，也要让 Mixin 在运行期重映射 refmap，
         // 否则先报 @Shadow 找不到方法，随后 ReplayMod 自身代码也会 NoSuchMethodError。
         // （ForgeGradle 2.3 没有 createSrgToMcp 任务，映射来自 genSrgs.srgToMcp。）
-        def rmSrc = file('libs/replaymod-1.12.2-2.6.24.headless.jar')
+        // 源 jar 必须放在 libs/ 之外：ForgeGradle 会把 libs 整个目录加进 compile 配置，
+        // 原始 SRG jar 会和重映射后的 jar 同时出现在客户端 classpath 上。
+        def rmSrc = file('ci-libs/replaymod-1.12.2-2.6.24.headless.jar')
         def rmDeobf = file("$buildDir/replaymod/replaymod-1.12.2-2.6.24.deobf.jar")
         def srgToMcp = genSrgs.srgToMcp
 
@@ -132,7 +134,12 @@ if (project.hasProperty('xbedHeadless')) {
             // 同时当「mods 目录容器」和「classpath 容器」扫描两次，报 DuplicateModsFound。
             if (rmSrc.isFile()) {
                 t.dependsOn deobf
-                t.classpath += files(rmDeobf)
+                // 兜底：libs/ 下的 jar 会被 ForgeGradle 自动加进 classpath，必须排除，
+                // 否则未重映射的 SRG 版 ReplayMod 会抢先被加载（只排除根目录的 libs/，
+                // 不能误伤 build/libs 里的本 Mod jar）。
+                def libsDir = file('libs').absoluteFile
+                t.classpath = t.classpath.filter { it.absoluteFile.parentFile != libsDir }
+                        .plus(files(rmDeobf))
             } else {
                 logger.warn("[xbed] 未找到 ${rmSrc.name}，无头验收将没有 ReplayMod")
             }
