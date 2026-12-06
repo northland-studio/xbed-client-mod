@@ -80,7 +80,7 @@ src/main/java/top/xuanjian/xbed/
 ## 六、Roadmap
 
 - [x] 工程骨架 / 构建流水线
-- [ ] P0-A ReplayMod 标记与切片机制预研（源码级核验）
+- [x] P0-A ReplayMod 标记与切片机制预研（源码级核验，见 docs/REPLAYMOD-COMPAT.md）
 - [ ] P0-B 三场连续比赛切片验证（真实运行，三个独立 `.mcpr`）
 - [ ] P0-C 1.12.2 客户端 ↔ 现有服务端协议兼容验证
 - [ ] P0-D 上传/重试/恢复/幂等验证（Mock + 真实 API）

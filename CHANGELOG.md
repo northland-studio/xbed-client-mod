@@ -28,3 +28,7 @@
 ### Fixed
 
 - .gitignore 的运行目录规则改为锚定仓库根，此前 src/main/java/top/xuanjian/xbed 被 xbed/ 规则吞掉导致 jar 为空；CI 新增主类存在性断言
+
+### Docs
+
+- 核验 1.12.2 录制生命周期、三种标记语义、分段状态机与后处理时序；给出三场连续比赛的标记轨迹、反射清单与 P0-B 实测清单（源码 6ad5bdf / jar 2.6.24 sha256 98ad0d9d）
