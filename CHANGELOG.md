@@ -45,10 +45,11 @@
 
 ### CI
 
-- 无头验收改为先把 ReplayMod 生产 jar 用 ForgeGradle 自带 SpecialSource 按 `genSrgs.srgToMcp` 整体 SRG→MCP 重映射，
-  再改写 jar 内 refmap：已有条目 value（目标侧）改成 MCP 名；mixin 类里以 SRG 字面量声明、refmap 又没有 key 的成员
-  （例如 `@Shadow func_184118_az`）补出对应条目。key 保持与字节码一致，因此不再需要运行期 `mixin.env.remapRefMap`。
-  ForgeGradle 2.3 并无 `createSrgToMcp` 任务，此前只打警告导致参数被静默跳过、客户端在 Mixin apply 阶段直接退出
+- 无头验收改为三步把 ReplayMod 生产 jar 变成 dev 可用：① SpecialSource 按 `genSrgs.srgToMcp` 整体 SRG→MCP 重映射；
+  ② ASM 再把残留的 SRG 名（mixin 里 `@Shadow func_xxx` 这类字面量声明、ReplayMod 覆写 MC 方法的成员、
+  引用、注解字符串、字符串常量）改成 MCP 名——Mixin 0.8.2 的 `@Shadow` 只做目标类直接匹配 + env remapper，不查 refmap；
+  ③ refmap 的 key/value 统一成 MCP 名。ForgeGradle 2.3 并无 `createSrgToMcp` 任务，此前只打警告导致参数被静默跳过、
+  客户端在 Mixin apply 阶段直接退出
 - ReplayMod 源 jar 从 `libs/` 移到 `ci-libs/`：ForgeGradle 会把 `libs` 整个目录加进 compile 配置，
   未重映射的 SRG jar 会与重映射后的 jar 同时出现在客户端 classpath 上（实测扫到 3 个 coremod）
 - ReplayMod 以生产 SRG 名编译，dev 环境目标类为 MCP 名，需 -Dmixin.env.remapRefMap + createSrgToMcp 生成的 output.srg

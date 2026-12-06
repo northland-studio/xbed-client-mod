@@ -91,9 +91,13 @@ if (project.hasProperty('xbedHeadless')) {
         }
 
         // ReplayMod 官方 jar 是「生产环境 SRG 名 + SRG refmap」的预编译产物，而 dev/无头环境的
-        // Minecraft 是 MCP 名：既要把类整体 SRG→MCP 重映射，也要让 Mixin 在运行期重映射 refmap，
-        // 否则先报 @Shadow 找不到方法，随后 ReplayMod 自身代码也会 NoSuchMethodError。
-        // （ForgeGradle 2.3 没有 createSrgToMcp 任务，映射来自 genSrgs.srgToMcp。）
+        // Minecraft 是 MCP 名。三件事必须都做：
+        //   1) 类整体 SRG→MCP 重映射（SpecialSource，按 owner 精确匹配）；
+        //   2) mixin 类里以 SRG 字面量声明的成员（@Shadow func_xxx）以及 ReplayMod 自身
+        //      覆写 MC 方法的成员，SpecialSource 不会改名（owner 不是 MC 类），必须再走一遍
+        //      字节码改名（声明 + 引用 + 注解字符串 + 字符串常量）；
+        //   3) refmap 的 key/value 统一成 MCP 名。
+        // （Mixin 0.8.2 的 @Shadow 只做「目标类直接匹配 + env remapper」，不查 refmap。）
         // 源 jar 必须放在 libs/ 之外：ForgeGradle 会把 libs 整个目录加进 compile 配置，
         // 原始 SRG jar 会和重映射后的 jar 同时出现在客户端 classpath 上。
         def rmSrc = file('ci-libs/replaymod-1.12.2-2.6.24.headless.jar')
@@ -101,7 +105,7 @@ if (project.hasProperty('xbedHeadless')) {
         def srgToMcp = genSrgs.srgToMcp
 
         def deobf = tasks.create('deobfReplayMod') {
-            description = '把 ReplayMod 生产 jar 从 SRG 重映射到 MCP 名，并改写 refmap，供 dev/无头环境加载'
+            description = '把 ReplayMod 生产 jar 从 SRG 重映射到 MCP 名（含 mixin 声明与 refmap），供 dev/无头环境加载'
             dependsOn genSrgs
             inputs.file rmSrc
             inputs.file srgToMcp
@@ -138,33 +142,70 @@ if (project.hasProperty('xbedHeadless')) {
                 }
                 def SRG = ~/^(func|field)_\d+_.*/
 
-                def mapMethodRef = { String v ->
-                    def m = (v =~ /^L([^;]+);([^(]+)(\(.*)$/)
-                    if (!m.matches()) {
-                        return null
+                def unresolved = []
+                def mapMemberName = { String owner, String mName, String mDesc, boolean isField ->
+                    if (!SRG.matcher(mName).matches()) {
+                        return mName
                     }
-                    String owner = m.group(1)
-                    String name = m.group(2)
-                    String desc = m.group(3)
-                    String mapped = methodByKey[owner + '/' + name + desc]
-                    if (mapped == null && SRG.matcher(name).matches()) {
-                        def cands = (methodsBySrg[name] ?: []).findAll { it.desc == desc }
-                        if (cands.size() == 1) {
-                            mapped = cands[0].mcp
+                    if (!isField) {
+                        String exact = methodByKey[owner + '/' + mName + mDesc]
+                        if (exact != null) {
+                            return exact
                         }
+                        def all = (methodsBySrg[mName] ?: [])
+                        def byOwner = all.findAll { it.owner == owner }
+                        if (byOwner.size() == 1) {
+                            return byOwner[0].mcp
+                        }
+                        def uniq = all.collect { it.mcp }.unique()
+                        if (uniq.size() == 1) {
+                            return uniq[0]
+                        }
+                        unresolved << "method ${owner}#${mName}${mDesc} 候选=${all.collect { it.owner + '/' + it.mcp }}"
+                        return mName
                     }
-                    return mapped == null ? null : "L${owner};${mapped}${desc}"
-                }
-                def mapFieldRef = { String v ->
-                    def m = (v =~ /^([A-Za-z0-9_$]+):(.+)$/)
-                    if (!m.matches()) {
-                        return null
+                    String exactField = fieldByKey[owner + '/' + mName]
+                    if (exactField != null) {
+                        return exactField
                     }
-                    def cands = (fieldsBySrg[m.group(1)] ?: [])
-                    return cands.size() == 1 ? "${cands[0].mcp}:${m.group(2)}" : null
+                    def allFields = (fieldsBySrg[mName] ?: [])
+                    def fieldsByOwner = allFields.findAll { it.owner == owner }
+                    if (fieldsByOwner.size() == 1) {
+                        return fieldsByOwner[0].mcp
+                    }
+                    def uniqFields = allFields.collect { it.mcp }.unique()
+                    if (uniqFields.size() == 1) {
+                        return uniqFields[0]
+                    }
+                    unresolved << "field ${owner}#${mName} 候选=${allFields.collect { it.owner + '/' + it.mcp }}"
+                    return mName
                 }
 
-                // ---- 2. SpecialSource 整体重映射（引用 + owner 匹配的声明） ----
+                // 字符串里的成员引用：注解 method=/target=、反射用的名字等
+                def mapRefString = { String s ->
+                    def mref = (s =~ /^L([^;]+);([^(]+)(\(.*)$/)
+                    if (mref.matches()) {
+                        return "L${mref.group(1)};${mapMemberName(mref.group(1), mref.group(2), mref.group(3), false)}${mref.group(3)}"
+                    }
+                    def fref = (s =~ /^L([^;]+);([A-Za-z0-9_$]+):(.+)$/)
+                    if (fref.matches()) {
+                        return "L${fref.group(1)};${mapMemberName(fref.group(1), fref.group(2), fref.group(3), true)}:${fref.group(3)}"
+                    }
+                    def nref = (s =~ /^([A-Za-z0-9_$]+)(\(.*)$/)
+                    if (nref.matches()) {
+                        return mapMemberName(null, nref.group(1), nref.group(2), false) + nref.group(2)
+                    }
+                    def dref = (s =~ /^([A-Za-z0-9_$]+):(.+)$/)
+                    if (dref.matches()) {
+                        return mapMemberName(null, dref.group(1), dref.group(2), true) + ':' + dref.group(2)
+                    }
+                    if (SRG.matcher(s).matches()) {
+                        return mapMemberName(null, s, null, false)
+                    }
+                    return s
+                }
+
+                // ---- 2. SpecialSource 整体重映射（按 owner 精确匹配） ----
                 def mapping = new net.md_5.specialsource.JarMapping()
                 mapping.loadMappings(srgToMcp)
                 def jar = net.md_5.specialsource.Jar.init(rmSrc)
@@ -182,7 +223,7 @@ if (project.hasProperty('xbedHeadless')) {
                     jar.close()
                 }
 
-                // ---- 3. 读回 jar，准备改写 refmap ----
+                // ---- 3. 读回 jar ----
                 def order = []
                 def entries = [:]
                 def zip = new java.util.zip.ZipFile(rmDeobf)
@@ -197,214 +238,117 @@ if (project.hasProperty('xbedHeadless')) {
                     zip.close()
                 }
 
+                // ---- 4. 字节码层改名：残留的 SRG 名（声明 / 引用 / 注解 / 字符串常量）→ MCP ----
+                def rewriteAnnotation
+                rewriteAnnotation = { org.objectweb.asm.tree.AnnotationNode an ->
+                    if (an == null || an.values == null) {
+                        return
+                    }
+                    for (int i = 0; i + 1 < an.values.size(); i += 2) {
+                        def v = an.values[i + 1]
+                        if (v instanceof String) {
+                            an.values[i + 1] = mapRefString(v)
+                        } else if (v instanceof org.objectweb.asm.tree.AnnotationNode) {
+                            rewriteAnnotation.call(v)
+                        } else if (v instanceof List) {
+                            List list = (List) v
+                            for (int j = 0; j < list.size(); j++) {
+                                def item = list[j]
+                                if (item instanceof String) {
+                                    list[j] = mapRefString(item)
+                                } else if (item instanceof org.objectweb.asm.tree.AnnotationNode) {
+                                    rewriteAnnotation.call(item)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                int renamed = 0
+                entries.each { String entryName, byte[] bytes ->
+                    if (!entryName.endsWith('.class')) {
+                        return
+                    }
+                    def cn = new org.objectweb.asm.tree.ClassNode()
+                    new org.objectweb.asm.ClassReader(bytes).accept(cn, 0)
+
+                    cn.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                    cn.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+
+                    cn.fields.each { f ->
+                        if (SRG.matcher(f.name).matches()) {
+                            f.name = mapMemberName(cn.name, f.name, f.desc, true)
+                            renamed++
+                        }
+                        f.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                        f.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+                    }
+
+                    cn.methods.each { m ->
+                        if (SRG.matcher(m.name).matches()) {
+                            m.name = mapMemberName(cn.name, m.name, m.desc, false)
+                            renamed++
+                        }
+                        m.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                        m.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+                        m.insts?.each { ins ->
+                            if (ins instanceof org.objectweb.asm.tree.MethodInsnNode) {
+                                if (SRG.matcher(ins.name).matches()) {
+                                    ins.name = mapMemberName(ins.owner, ins.name, ins.desc, false)
+                                }
+                            } else if (ins instanceof org.objectweb.asm.tree.FieldInsnNode) {
+                                if (SRG.matcher(ins.name).matches()) {
+                                    ins.name = mapMemberName(ins.owner, ins.name, ins.desc, true)
+                                }
+                            } else if (ins instanceof org.objectweb.asm.tree.LdcInsnNode) {
+                                if (ins.cst instanceof String) {
+                                    ins.cst = mapRefString((String) ins.cst)
+                                }
+                            }
+                        }
+                    }
+
+                    def cw = new org.objectweb.asm.ClassWriter(0)
+                    cn.accept(cw)
+                    entries[entryName] = cw.toByteArray()
+                }
+
+                // ---- 5. refmap：key / value 统一成 MCP 名 ----
                 def gson = new com.google.gson.GsonBuilder().disableHtmlEscaping().create()
                 def refmaps = [:]
                 order.findAll { it.endsWith('.refmap.json') }.each { n ->
-                    refmaps[n] = gson.fromJson(new String(entries[n], 'UTF-8'), com.google.gson.JsonObject.class)
-                }
-
-                // ---- 4. 已有 refmap：value（目标侧）SRG → MCP，key 保持与字节码一致 ----
-                def existingKeys = [:]
-                refmaps.each { String n, com.google.gson.JsonObject root ->
+                    def root = gson.fromJson(new String(entries[n], 'UTF-8'), com.google.gson.JsonObject.class)
                     def mappings = root.getAsJsonObject('mappings')
-                    if (mappings == null) {
-                        return
-                    }
-                    mappings.entrySet().each { clsEntry ->
-                        def obj = clsEntry.value
-                        if (!obj.isJsonObject()) {
-                            return
-                        }
-                        def keys = existingKeys[clsEntry.key] ?: (existingKeys[clsEntry.key] = [] as Set)
-                        obj.entrySet().toList().each { kv ->
-                            keys << kv.key.split('\\(')[0]
-                            if (kv.value.isJsonPrimitive()) {
-                                String v = kv.value.asString
-                                String mapped = mapMethodRef(v) ?: mapFieldRef(v)
-                                if (mapped != null) {
-                                    obj.addProperty(kv.key, mapped)
+                    if (mappings != null) {
+                        def replaced = [:]
+                        mappings.entrySet().toList().each { clsEntry ->
+                            def obj = clsEntry.value
+                            if (!obj.isJsonObject()) {
+                                return
+                            }
+                            def newObj = new com.google.gson.JsonObject()
+                            obj.entrySet().each { kv ->
+                                String key = kv.key
+                                String base = key.split('\\(')[0]
+                                String newKey = key
+                                if (SRG.matcher(base).matches()) {
+                                    String mappedBase = mapMemberName(null, base, null, false)
+                                    if (mappedBase == base) {
+                                        mappedBase = mapMemberName(null, base, null, true)
+                                    }
+                                    newKey = mappedBase + key.substring(base.length())
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // ---- 5. 给「SRG 字面量声明 / 注解字符串」补 refmap 条目 ----
-                // mixin 类里以 SRG 字面量声明的 @Shadow 等成员，refmap 里没有 key；
-                // 生产环境靠 SRG 名直接命中，dev 环境必须靠 refmap 映射到 MCP 名。
-                def ASM = org.objectweb.asm.Opcodes.ASM5
-                def synthesized = [:]
-                def unresolved = []
-                def addEntry = { String cn, String key, String value ->
-                    def map = synthesized[cn] ?: (synthesized[cn] = [:])
-                    if (!map.containsKey(key)) {
-                        map[key] = value
-                    }
-                }
-                // 同一个 SRG 名可能出现在多个 owner：优先取 @Mixin 的目标类，其次要求 MCP 名一致
-                def pickMethod = { List cands, Set targets ->
-                    if (cands.size() == 1) {
-                        return cands[0]
-                    }
-                    def byTarget = cands.findAll { targets.contains(it.owner) }
-                    if (byTarget.size() == 1) {
-                        return byTarget[0]
-                    }
-                    return cands.collect { it.mcp }.unique().size() == 1 ? cands[0] : null
-                }
-                def pickField = { List cands, Set targets ->
-                    if (cands.size() == 1) {
-                        return cands[0]
-                    }
-                    def byTarget = cands.findAll { targets.contains(it.owner) }
-                    if (byTarget.size() == 1) {
-                        return byTarget[0]
-                    }
-                    return cands.collect { it.mcp }.unique().size() == 1 ? cands[0] : null
-                }
-
-                entries.each { String name, byte[] bytes ->
-                    if (!name.endsWith('.class')) {
-                        return
-                    }
-                    def strings = []
-                    def types = []
-                    def declared = []
-                    def collector = new org.objectweb.asm.AnnotationVisitor(ASM) {
-                        void visit(String n, Object value) {
-                            if (value instanceof String) {
-                                strings << value
-                            } else if (value instanceof org.objectweb.asm.Type) {
-                                types << value.internalName
-                            }
-                        }
-
-                        org.objectweb.asm.AnnotationVisitor visitArray(String n) { return this }
-
-                        org.objectweb.asm.AnnotationVisitor visitAnnotation(String n, String d) { return this }
-                    }
-                    def reader = new org.objectweb.asm.ClassReader(bytes)
-                    reader.accept(new org.objectweb.asm.ClassVisitor(ASM) {
-                        org.objectweb.asm.AnnotationVisitor visitAnnotation(String d, boolean visible) {
-                            return collector
-                        }
-
-                        org.objectweb.asm.FieldVisitor visitField(int a, String n, String d, String s, Object v) {
-                            declared << [kind: 'field', name: n, desc: d]
-                            return new org.objectweb.asm.FieldVisitor(ASM) {
-                                org.objectweb.asm.AnnotationVisitor visitAnnotation(String dd, boolean vis) {
-                                    return collector
-                                }
-                            }
-                        }
-
-                        org.objectweb.asm.MethodVisitor visitMethod(int a, String n, String d, String s, String[] ex) {
-                            declared << [kind: 'method', name: n, desc: d]
-                            return new org.objectweb.asm.MethodVisitor(ASM) {
-                                org.objectweb.asm.AnnotationVisitor visitAnnotation(String dd, boolean vis) {
-                                    return collector
-                                }
-                            }
-                        }
-                    }, org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG
-                            | org.objectweb.asm.ClassReader.SKIP_FRAMES)
-
-                    String cn = reader.getClassName()
-                    def keys = existingKeys[cn] ?: ([] as Set)
-                    Set targets = types as Set
-
-                    declared.each { m ->
-                        if (!SRG.matcher(m.name).matches() || keys.contains(m.name)) {
-                            return
-                        }
-                        if (m.kind == 'method') {
-                            def all = (methodsBySrg[m.name] ?: [])
-                            def chosen = pickMethod(all.findAll { it.desc == m.desc }, targets)
-                            if (chosen != null) {
-                                String value = "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}"
-                                addEntry(cn, m.name + m.desc, value)
-                                addEntry(cn, m.name, value)
-                            } else {
-                                unresolved << "method ${cn}#${m.name}${m.desc} 候选=" +
-                                        all.collect { it.owner + '/' + it.mcp + it.desc }
-                            }
-                        } else {
-                            def all = (fieldsBySrg[m.name] ?: [])
-                            def chosen = pickField(all, targets)
-                            if (chosen != null) {
-                                String value = "${chosen.mcp}:${m.desc}"
-                                addEntry(cn, m.name, value)
-                                addEntry(cn, m.name + ':' + m.desc, value)
-                            } else {
-                                unresolved << "field ${cn}#${m.name}:${m.desc} 候选=" +
-                                        all.collect { it.owner + '/' + it.mcp }
-                            }
-                        }
-                    }
-
-                    strings.each { String s ->
-                        if (keys.contains(s)) {
-                            return
-                        }
-                        def mref = (s =~ /^L([^;]+);([^(]+)(\(.*)$/)
-                        if (mref.matches()) {
-                            String mOwner = mref.group(1)
-                            String mName = mref.group(2)
-                            String mDesc = mref.group(3)
-                            if (SRG.matcher(mName).matches()) {
-                                String mapped = methodByKey[mOwner + '/' + mName + mDesc]
-                                if (mapped != null) {
-                                    addEntry(cn, s, "L${mOwner};${mapped}${mDesc}")
+                                if (kv.value.isJsonPrimitive()) {
+                                    newObj.addProperty(newKey, mapRefString(kv.value.asString))
                                 } else {
-                                    unresolved << "注解 ${cn} ${s}"
+                                    newObj.add(newKey, kv.value)
                                 }
                             }
-                            return
+                            replaced[clsEntry.key] = newObj
                         }
-                        def nref = (s =~ /^([A-Za-z0-9_$]+)(\(.*)$/)
-                        if (nref.matches()) {
-                            String nName = nref.group(1)
-                            if (SRG.matcher(nName).matches()) {
-                                def chosen = pickMethod(
-                                        (methodsBySrg[nName] ?: []).findAll { it.desc == nref.group(2) }, targets)
-                                if (chosen != null) {
-                                    addEntry(cn, s, "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}")
-                                } else {
-                                    unresolved << "注解 ${cn} ${s}"
-                                }
-                            }
-                            return
-                        }
-                        if (SRG.matcher(s).matches()) {
-                            def chosen = pickMethod((methodsBySrg[s] ?: []), targets)
-                            if (chosen != null) {
-                                addEntry(cn, s, "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}")
-                            } else {
-                                unresolved << "注解 ${cn} ${s}"
-                            }
-                        }
+                        replaced.each { k, v -> mappings.add(k, v) }
                     }
-                }
-
-                int added = 0
-                synthesized.each { String cn, Map map ->
-                    refmaps.each { String n, com.google.gson.JsonObject root ->
-                        def mappings = root.getAsJsonObject('mappings')
-                        if (mappings == null) {
-                            return
-                        }
-                        def obj = mappings.getAsJsonObject(cn)
-                        if (obj == null) {
-                            obj = new com.google.gson.JsonObject()
-                            mappings.add(cn, obj)
-                        }
-                        map.each { k, v ->
-                            if (!obj.has(k)) {
-                                obj.addProperty(k, v)
-                                added++
-                            }
-                        }
-                    }
+                    refmaps[n] = root
                 }
 
                 // ---- 6. 写回 jar ----
@@ -424,8 +368,8 @@ if (project.hasProperty('xbedHeadless')) {
                 java.nio.file.Files.move(tmp.toPath(), rmDeobf.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
-                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名并改写 refmap（补 ${added} 条，未解析 ${unresolved.size()} 条）: ${rmDeobf.absolutePath}")
-                unresolved.take(40).each { logger.lifecycle("[xbed] 未解析: ${it}") }
+                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名（改名 ${renamed} 处，未解析 ${unresolved.size()} 处）: ${rmDeobf.absolutePath}")
+                unresolved.unique().take(40).each { logger.lifecycle("[xbed] 未解析: ${it}") }
             }
         }
 
