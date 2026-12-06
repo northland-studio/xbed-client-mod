@@ -30,3 +30,7 @@ Thumbs.db
 
 # 工具输出临时目录（不应入库）
 .tmp-tool-results/
+
+# 本地临时研究文件
+.tmp-rm/
+libs/
