@@ -58,7 +58,7 @@ jobs:
           mkdir -p server
           curl -sSL -o server/server.jar \
             https://piston-data.mojang.com/v1/objects/886945bfb2b978778c3a0288fd7fab09d315b25f/server.jar
-          echo "886945bfb2b978778c3a0288fd7fab09d315b25f  server/server.jar" | sha256sum -c -
+          echo "886945bfb2b978778c3a0288fd7fab09d315b25f  server/server.jar" | sha1sum -c -
           echo "eula=true" > server/eula.txt
           cat > server/server.properties <<'EOF'
           online-mode=false
