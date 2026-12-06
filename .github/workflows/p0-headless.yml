@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb x11-utils mesa-utils libgl1-mesa-dri libglu1-mesa \
+            xvfb x11-utils x11-xserver-utils mesa-utils libgl1-mesa-dri libgl1 libglx-mesa0 libglu1-mesa \
             libxi6 libxcursor1 libxrandr2 libxxf86vm1 libxinerama1 \
             libopenal1 libpulse0 libasound2
 
@@ -81,15 +81,26 @@ jobs:
           tail -5 server.log
           grep -q 'Done (' server.log
 
-      - name: Run headless client (xvfb + llvmpipe)
+      - name: Run headless client (Xvfb + llvmpipe)
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-          MESA_GL_VERSION_OVERRIDE: '3.3'
           XBED_TESTMODE: '1'
         run: |
           set -o pipefail
-          xvfb-run -a --server-args="-screen 0 1280x800x24" \
-            ./gradlew runClient --no-daemon --stacktrace -PxbedHeadless 2>&1 | tee client.log
+          # LWJGL 2 会枚举 XRandR 显示模式；Xvfb 必须显式开 RANDR 且至少有一个 mode，
+          # 否则 Minecraft.setInitialDisplayMode 会抛 ArrayIndexOutOfBoundsException。
+          Xvfb :99 -screen 0 1280x800x24 +extension RANDR +extension GLX -nolisten tcp &
+          sleep 3
+          export DISPLAY=:99
+          echo "--- xdpyinfo"; xdpyinfo | head -15 || true
+          echo "--- xrandr"; xrandr --verbose || true
+          if ! xrandr | grep -qE '^\s+1280x800'; then
+            echo "no 1280x800 mode, adding one"
+            xrandr --newmode "1280x800_60.00" 83.46 1280 1344 1480 1680 800 801 804 828 -hsync +vsync || true
+            xrandr --addmode screen "1280x800_60.00" || xrandr --addmode default "1280x800_60.00" || true
+          fi
+          xrandr || true
+          ./gradlew runClient --no-daemon --stacktrace -PxbedHeadless 2>&1 | tee client.log
 
       - name: Collect outputs
         if: always()
