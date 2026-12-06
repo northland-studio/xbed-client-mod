@@ -10,6 +10,7 @@
 
 ### Added
 
+- 完成 auth( PKCE+loopback+设备令牌)、api、lifecycle、match 状态机、replay 适配与产物校验、evidence 日志切片、upload 队列、UI、运行时装配与测试模式
 - 初始化仓库与 Forge 1.12.2 工程骨架（Gradle 4.10.3 + ForgeGradle 2.3 + Java 8，版本常量锁定在 `gradle.properties`）
 - 新增 `top.xuanjian.xbed.XBedClient` 客户端 Mod 入口与 `mcmod.info` 元数据
 - 新增 GitHub Actions 构建流水线：JDK 8 编译、单元测试、产物 SHA-256、tag 触发 GitHub Release
