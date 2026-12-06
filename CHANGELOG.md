@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- 修正 ReplayMod 标记同毫秒顺序未定义的问题；同步修正退避测试期望值
 - .gitignore 的运行目录规则改为锚定仓库根，此前 src/main/java/top/xuanjian/xbed 被 xbed/ 规则吞掉导致 jar 为空；CI 新增主类存在性断言
 
 ### Docs

@@ -177,8 +177,11 @@ public class MatchManager {
             // 上一场没收到结束事件：按部分证据收尾，绝不把两场混进一份
             closeMatch("上一场缺少结束事件", MatchTask.CaptureQuality.PARTIAL, true);
         }
-        final boolean split = pendingSplit;
-        final int splitAt = Math.max(lastCutAt + 1, Math.max(0, replay.currentDuration()));
+        // 与官方 GuiRecordingControls 一致：SPLIT 取「上一个剪切点 +1ms」，
+        // 且必须严格早于本次 END_CUT，否则同毫秒的标记顺序未定义（markers 存 HashSet）。
+        final int now = Math.max(0, replay.currentDuration());
+        final int splitAt = lastCutAt + 1;
+        final boolean split = pendingSplit && splitAt < now;
         scheduler.runOnMainThread(() -> {
             if (split) {
                 replay.addMarker(ReplayMarkers.SPLIT, splitAt);

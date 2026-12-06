@@ -18,7 +18,8 @@ public class RetryPolicyTest {
         assertEquals(8000L, policy.delayFor(4));
         assertEquals(64000L, policy.delayFor(7));
         assertEquals(128000L, policy.delayFor(8));
-        assertEquals(300000L, policy.delayFor(9));
+        assertEquals(256000L, policy.delayFor(9));
+        assertEquals(300000L, policy.delayFor(10));
         assertEquals(300000L, policy.delayFor(30));
     }
 
