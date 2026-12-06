@@ -32,7 +32,8 @@ sourceCompatibility = JavaVersion.VERSION_1_8
 targetCompatibility = JavaVersion.VERSION_1_8
 
 minecraft {
-    version = "${mc_version}-${forge_version}"
+    // 运行期目标：14.23.5.2864；编译期 userdev 基线见 gradle.properties 的说明
+    version = "${mc_version}-${forge_userdev_version}"
     runDir = 'run'
     mappings = mcp_mappings
     makeObfSourceJar = false

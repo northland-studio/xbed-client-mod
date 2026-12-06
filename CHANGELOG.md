@@ -20,3 +20,7 @@
 
 - ReplayMod 不参与编译期依赖，也不被打包；后续由 Adapter 通过受控反射/官方 API 接入
 - 正式构建只在 CI 执行，本地环境不承担交付构建
+
+### Build
+
+- Forge 官方 maven 未发布 14.23.5.2854+ 的 1.12.2 userdev 包，编译期改用 2847 基线（同 1.12.2 API），运行期目标仍为 2864；偏差与备选方案记入 docs/DEVELOPMENT.md

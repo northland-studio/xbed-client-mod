@@ -70,3 +70,29 @@ scope: auth | api | lifecycle | match | replay | evidence | upload | storage | u
 
 - 纯逻辑（PKCE、state 校验、状态机跃迁、日志偏移切片、退避策略、SHA-256）用 JUnit 4 覆盖，跑在 CI。
 - 涉及 Minecraft/ReplayMod 的行为验证必须真实运行并留档（日志 + `.mcpr`），不接受模拟结论。
+
+## 7. 已知偏差：Forge userdev 基线
+
+**现象**：Forge 官方 maven（`maven.minecraftforge.net` / `files.minecraftforge.net/maven`）只发布了
+1.12.2 早期构建的 `-userdev.jar`。实测：
+
+| Forge 版本 | `forge-1.12.2-<ver>-userdev.jar` |
+| --- | --- |
+| 14.23.5.2847 | 200（可用，5.3 MB） |
+| 14.23.5.2854 / 2855 / 2859 / 2860 / 2864 | 404 |
+
+**影响**：`ForgeGradle 2.3` 的 `extractUserdev` 必然失败，构建无法开始。
+
+**当前处理**：
+
+- `gradle.properties` 中 `forge_version=14.23.5.2864` 为**运行期目标**（文档、验收、服务器实际版本）。
+- `forge_userdev_version=14.23.5.2847` 为**编译期基线**，仅用于让 `ForgeGradle` 拿到 1.12.2 的
+  userdev 与 MCP 映射；两者同属 1.12.2 API，对 Mod 可见的公开接口无差异。
+- 该偏差**不影响** `mcmod.info` 的 `mcversion=1.12.2`，产物可直接在 14.23.5.2864 客户端加载（待 P0-A 实测确认）。
+
+**若需严格对齐 2864 编译**，可选方案（需 owner 决策，不擅自切换）：
+
+1. 改用 RetroFuturaGradle 2.x（社区维护，支持 1.12.2 + 2864，但不再属于 ForgeGradle）。
+2. 自建 userdev 并托管到内部 maven（成本高，收益仅"版本号一致"）。
+
+无论采用哪种，构建仍只在 GitHub Actions 执行。
