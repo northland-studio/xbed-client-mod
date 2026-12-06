@@ -94,6 +94,16 @@ if (project.hasProperty('xbedHeadless')) {
                 '-Dxbed.test.port=25565',
                 '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
                 '-Dfml.noGrab=true'
+        // ReplayMod 是“生产环境 SRG 名 + refmap”的预编译 jar；dev 环境里目标类是 MCP 名，
+        // 必须让 Mixin 在运行期把 refmap 从 searge 重映射到 named，否则 @Shadow 找不到方法。
+        def srgTask = tasks.findByName('createSrgToMcp')
+        if (srgTask != null) {
+            t.dependsOn srgTask
+            t.jvmArgs "-Dmixin.env.remapRefMap=true",
+                    "-Dmixin.env.refMapRemappingFile=${file('build/createSrgToMcp/output.srg').absolutePath}"
+        } else {
+            logger.warn('[xbed] createSrgToMcp 不存在，ReplayMod 的 Mixin refmap 可能无法解析')
+        }
         t.systemProperty 'java.awt.headless', 'false'
         t.maxHeapSize = '2G'
     }
