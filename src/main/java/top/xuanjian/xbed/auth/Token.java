@@ -1,24 +1,29 @@
 package top.xuanjian.xbed.auth;
 
-/** 本机令牌存储结构。落盘文件权限 600，不上传、不打印。 */
+/**
+ * 本机令牌存储结构。落盘文件权限 600，不上传、不打印。
+ *
+ * <p>字段与 XBed 服务端 {@code /api/client/auth/*} 响应一一对应；
+ * 时间统一为毫秒时间戳（服务端给 ISO8601，由 AuthManager 用 Instant.parse 转换）。</p>
+ */
 public class Token {
 
-    public String refreshToken;
     public String accessToken;
-    public long accessTokenExpiresAt;
-    public String deviceToken;
-    public long deviceTokenExpiresAt;
+    public long accessExpiresAt;
+    public String refreshToken;
+    public long refreshExpiresAt;
     public String userId;
     public String gameId;
     public String deviceId;
-    public String scope;
+    public String username;
+    public String nickname;
 
-    public boolean hasDeviceToken() {
-        return deviceToken != null && !deviceToken.isEmpty();
+    public boolean hasAccessToken() {
+        return accessToken != null && !accessToken.isEmpty();
     }
 
-    public boolean deviceTokenValid(long now, long skewMs) {
-        return hasDeviceToken() && deviceTokenExpiresAt - skewMs > now;
+    public boolean accessTokenValid(long now, long skewMs) {
+        return hasAccessToken() && accessExpiresAt - skewMs > now;
     }
 
     public boolean hasRefreshToken() {
@@ -28,7 +33,7 @@ public class Token {
     /** 日志用：绝不输出令牌原文。 */
     public String describe() {
         return "Token{user=" + userId + ", device=" + (deviceId == null ? "-" : deviceId)
-                + ", deviceToken=" + mask(deviceToken) + "}";
+                + ", accessToken=" + mask(accessToken) + "}";
     }
 
     private static String mask(String v) {

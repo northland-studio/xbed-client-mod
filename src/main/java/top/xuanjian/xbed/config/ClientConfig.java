@@ -5,43 +5,36 @@ import java.io.File;
 /**
  * 客户端配置。
  *
- * <p>所有 OAuth / API 地址均为**空字符串**开局：未配置时客户端不发起任何网络请求，
- * 界面显示「未配置」。真实地址以玄剑服务端与 XBed 服务端提供的契约为准（见 docs/API.md），
- * 严禁在代码里硬编码猜测的地址。</p>
+ * <p>唯一必填项是 {@code api.baseUrl}（例如 {@code https://xbed.xuanjian.top}）：
+ * 未配置时客户端不发起任何网络请求，界面显示「未配置」。
+ * 授权、事件、上传全部走 XBed 服务端契约（见 xbed-website docs/CLIENT-PROTOCOL.md），
+ * 客户端不携带任何 OAuth 密钥，路径常量集中在 {@code api/HttpXBedApi}。</p>
  */
 public class ClientConfig {
 
-    public OAuth oauth = new OAuth();
+    public Auth auth = new Auth();
     public Api api = new Api();
     public Capture capture = new Capture();
     public Upload upload = new Upload();
     public Ui ui = new Ui();
 
-    public static class OAuth {
-        public String authorizeUrl = "";
-        public String tokenUrl = "";
-        public String clientId = "";
-        public String scopes = "openid profile device";
-        public int redirectPort = 17667;
-        public String redirectPath = "/oauth/callback";
-        public String redirectHost = "127.0.0.1";
-    }
-
     public static class Api {
-        /** 例如 https://xbed.example.com（末尾不带斜杠）。 */
+        /** 例如 https://xbed.xuanjian.top（末尾不带斜杠）。 */
         public String baseUrl = "";
-        /** 用 OAuth 授权码换取 XBed Device Token。 */
-        public String deviceAuthorizePath = "/api/client/device/authorize";
-        /** 增量拉取赛事生命周期事件。 */
-        public String eventsPath = "/api/client/matches/events";
-        /** 证据提交意向（比赛开始时声明本场将上传）。 */
-        public String intentPath = "/api/client/matches/{matchId}/intent";
-        /** multipart 上传回放/日志。 */
-        public String uploadPath = "/api/client/evidence";
-        /** 设备状态（撤销检测）。 */
-        public String devicePath = "/api/client/device";
         public int connectTimeoutMs = 10000;
         public int readTimeoutMs = 30000;
+        /** 回放最大 300MB，上传超时必须远大于读超时。 */
+        public int uploadTimeoutMs = 600000;
+    }
+
+    public static class Auth {
+        /** 服务端未返回 pollIntervalSeconds 时的兜底轮询间隔。 */
+        public int pollIntervalMs = 2000;
+        /** 浏览器授权总超时。 */
+        public long authorizationTimeoutMs = 180000L;
+        /** 设备名；留空则自动生成。 */
+        public String deviceName = "";
+        public String clientVersion = "0.3.0";
     }
 
     public static class Capture {
@@ -74,10 +67,9 @@ public class ClientConfig {
         return api != null && api.baseUrl != null && !api.baseUrl.trim().isEmpty();
     }
 
-    public boolean isOAuthConfigured() {
-        return oauth != null && !oauth.authorizeUrl.trim().isEmpty()
-                && !oauth.tokenUrl.trim().isEmpty()
-                && !oauth.clientId.trim().isEmpty();
+    /** 授权只依赖 XBed 服务端地址：客户端不持有任何 OAuth 配置。 */
+    public boolean isAuthConfigured() {
+        return isApiConfigured();
     }
 
     public File resolveLogDirOverride() {
@@ -115,8 +107,8 @@ public class ClientConfig {
     }
 
     private void normalize() {
-        if (oauth == null) {
-            oauth = new OAuth();
+        if (auth == null) {
+            auth = new Auth();
         }
         if (api == null) {
             api = new Api();

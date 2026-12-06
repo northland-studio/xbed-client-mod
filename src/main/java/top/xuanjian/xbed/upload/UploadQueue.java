@@ -9,13 +9,16 @@ import top.xuanjian.xbed.storage.TaskStore;
 import top.xuanjian.xbed.util.Logs;
 
 import java.io.File;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 上传队列：后台单线程串行上传，指数退避，幂等键固定为 {@code matchId:kind}。
+ * 上传队列：后台单线程串行上传，指数退避；同一类型重复上传由服务端按「覆盖当前版本」处理。
  *
  * <p>硬性约束：上传失败**绝不删除**本地证据；重启后按 uploadStatus/nextAttemptAt 继续；
  * 上一场还在上传时不影响下一场开始录制（任务彼此独立）。</p>
@@ -135,7 +138,7 @@ public class UploadQueue {
                     return;
                 }
                 task.replaySha256 = task.replaySha256 != null ? task.replaySha256 : sha(replay);
-                api.uploadEvidence(task.matchId, "replay", replay, task.replaySha256, task.matchId + ":replay");
+                api.uploadEvidence(task.matchId, "replay", replay, auditHeaders(task));
                 task.replaySubmitted = true;
                 task.replayUploads++;
                 store.save(task);
@@ -148,7 +151,7 @@ public class UploadQueue {
                     return;
                 }
                 task.logSha256 = task.logSha256 != null ? task.logSha256 : sha(log);
-                api.uploadEvidence(task.matchId, "log", log, task.logSha256, task.matchId + ":log");
+                api.uploadEvidence(task.matchId, "log", log, auditHeaders(task));
                 task.logSubmitted = true;
                 task.logUploads++;
                 store.save(task);
@@ -208,6 +211,24 @@ public class UploadQueue {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** 服务端只把这些头当展示信息，逾期判定仍以 matches.ended_at 为准。 */
+    private static Map<String, String> auditHeaders(MatchTask task) {
+        Map<String, String> headers = new HashMap<String, String>();
+        if (task.startedAt > 0) {
+            headers.put("X-XBed-Captured-Start", Instant.ofEpochMilli(task.startedAt).toString());
+        }
+        if (task.endedAt > 0) {
+            headers.put("X-XBed-Captured-End", Instant.ofEpochMilli(task.endedAt).toString());
+        }
+        if (task.logIntegrity != null && !task.logIntegrity.isEmpty()) {
+            headers.put("X-XBed-Log-Integrity", task.logIntegrity);
+        }
+        if (task.recordingAbnormal) {
+            headers.put("X-XBed-Recording-Abnormal", "1");
+        }
+        return headers;
     }
 
     private void notifyListener() {

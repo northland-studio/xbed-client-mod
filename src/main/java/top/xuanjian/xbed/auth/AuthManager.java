@@ -5,24 +5,22 @@ import top.xuanjian.xbed.api.ApiException;
 import top.xuanjian.xbed.api.HttpXBedApi;
 import top.xuanjian.xbed.api.XBedApi;
 import top.xuanjian.xbed.config.ClientConfig;
-import top.xuanjian.xbed.util.Http;
+import top.xuanjian.xbed.util.Json;
 import top.xuanjian.xbed.util.Logs;
 
 import java.awt.Desktop;
-import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.util.HashMap;
-import java.util.Map;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 玄剑 OAuth 登录 + XBed 设备授权。
+ * 玄剑账号授权（XBed 服务端中转的 Authorization Code + PKCE S256，公共客户端）。
  *
- * <p>流程：Authorization Code + PKCE(S256) + Public Client（无 client_secret）
- * → loopback 回调（127.0.0.1）→ 校验 state → 换取 access token
- * → 用 access token 换取 XBed Device Token → 落盘。</p>
+ * <p>流程：本地生成 verifier/challenge → POST /api/client/auth/start 拿 state + authorizeUrl
+ * → 打开系统浏览器 → 轮询 POST /api/client/auth/poll（code_verifier 只在这里提交）
+ * → 保存设备令牌。access 过期前用 refresh 轮换；refresh 被重放时服务端整族撤销，客户端清本地令牌重新授权。</p>
  *
  * <p>所有网络操作在后台线程，绝不在 Minecraft 主线程执行。</p>
  */
@@ -39,7 +37,9 @@ public class AuthManager {
     }
 
     private static final long EXPIRY_SKEW_MS = 60_000L;
-    private static final long CALLBACK_TIMEOUT_MS = 180_000L;
+    private static final String MINECRAFT_VERSION = "1.12.2";
+    private static final String DEFAULT_DEVICE_NAME = "XBed Client " + MINECRAFT_VERSION;
+    private static final String DEFAULT_CLIENT_VERSION = "0.3.0";
 
     private final ClientConfig config;
     private final TokenStore store;
@@ -64,11 +64,11 @@ public class AuthManager {
     }
 
     private void refreshStateFromToken() {
-        if (!config.isOAuthConfigured()) {
+        if (!config.isAuthConfigured()) {
             state = State.NOT_CONFIGURED;
             return;
         }
-        if (token.hasDeviceToken() && token.deviceTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS)) {
+        if (token.hasAccessToken() && token.accessTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS)) {
             state = State.AUTHORIZED;
         } else if (token.hasRefreshToken()) {
             state = State.EXPIRED;
@@ -85,8 +85,8 @@ public class AuthManager {
         return lastError;
     }
 
-    public String deviceToken() {
-        return token == null ? null : token.deviceToken;
+    public String accessToken() {
+        return token == null ? null : token.accessToken;
     }
 
     public String userId() {
@@ -119,7 +119,7 @@ public class AuthManager {
         if (token == null) {
             return false;
         }
-        if (token.deviceTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS)) {
+        if (token.accessTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS)) {
             return true;
         }
         if (!token.hasRefreshToken()) {
@@ -127,14 +127,16 @@ public class AuthManager {
             return false;
         }
         try {
-            refreshAccessToken();
-            exchangeDeviceToken();
+            applyTokens(api.authRefresh(token.refreshToken, deviceInfo()));
             state = State.AUTHORIZED;
-            return token.deviceTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS);
+            return token.accessTokenValid(System.currentTimeMillis(), EXPIRY_SKEW_MS);
         } catch (ApiException e) {
             if (e.authFailure) {
+                // 401：refresh 已失效 / 被重放，整族已被撤销，只能重新授权
+                token = new Token();
+                store.clear();
                 state = State.REVOKED;
-                lastError = "设备授权已失效或被撤销：" + e.getMessage();
+                lastError = "设备授权已失效，请重新登录：" + e.getMessage();
             } else {
                 state = State.EXPIRED;
                 lastError = "续期失败：" + e.getMessage();
@@ -145,162 +147,171 @@ public class AuthManager {
     }
 
     public void logout() {
+        String access = token == null ? null : token.accessToken;
         token = new Token();
         store.clear();
-        state = config.isOAuthConfigured() ? State.LOGGED_OUT : State.NOT_CONFIGURED;
+        state = config.isAuthConfigured() ? State.LOGGED_OUT : State.NOT_CONFIGURED;
         lastError = null;
+        if (access != null && !access.isEmpty()) {
+            worker.submit(() -> {
+                try {
+                    api.authLogout(access);
+                } catch (Exception e) {
+                    Logs.warn("服务端注销失败（本地令牌已清空）: {}", e.getMessage());
+                }
+            });
+        }
     }
 
     // ------------------------------------------------------------------
 
     private void doLogin() {
-        LoopbackServer server = null;
         try {
-            if (!config.isOAuthConfigured()) {
+            if (!config.isAuthConfigured()) {
                 state = State.NOT_CONFIGURED;
-                lastError = "尚未配置玄剑 OAuth（config.json → oauth）";
+                lastError = "尚未配置 XBed 服务地址（config.json → api.baseUrl）";
                 return;
             }
             String verifier = Pkce.createVerifier();
             String challenge = Pkce.challengeS256(verifier);
-            String oauthState = Pkce.createState();
 
-            server = new LoopbackServer(config.oauth.redirectHost, config.oauth.redirectPort,
-                    config.oauth.redirectPath);
-            server.start();
-
-            String url = buildAuthorizeUrl(challenge, oauthState, server.redirectUri());
-            pendingAuthUrl = url;
-            openBrowser(url);
-
-            LoopbackServer.Result result = server.await(CALLBACK_TIMEOUT_MS);
-            if (result == null) {
+            JsonObject start = api.authStart(challenge, deviceName());
+            String authState = Json.str(start, HttpXBedApi.F_STATE, null);
+            String authorizeUrl = Json.str(start, HttpXBedApi.F_AUTHORIZE_URL, null);
+            if (authState == null || authorizeUrl == null) {
                 state = State.ERROR;
-                lastError = "授权超时（180 秒未收到回调）";
-                return;
-            }
-            if (result.error != null) {
-                state = State.ERROR;
-                lastError = "授权失败：" + result.error;
-                return;
-            }
-            if (!Pkce.safeEquals(oauthState, result.state)) {
-                state = State.ERROR;
-                lastError = "state 校验失败，已拒绝本次回调（可能存在 CSRF）";
-                Logs.error("OAuth state 不匹配，已丢弃", null);
+                lastError = "服务端未返回 state / authorizeUrl";
                 return;
             }
 
-            Map<String, String> form = new HashMap<String, String>();
-            form.put("grant_type", "authorization_code");
-            form.put("code", result.code);
-            form.put("redirect_uri", server.redirectUri());
-            form.put("client_id", config.oauth.clientId);
-            form.put("code_verifier", verifier);
+            pendingAuthUrl = authorizeUrl;
+            openBrowser(authorizeUrl);
 
-            Http.Response resp = Http.postForm(config.oauth.tokenUrl, form, null,
-                    config.api.connectTimeoutMs, config.api.readTimeoutMs);
-            if (!resp.ok()) {
-                state = State.ERROR;
-                lastError = "换取 access token 失败：HTTP " + resp.code;
-                return;
+            long intervalMs = pollIntervalMs(start);
+            long deadline = System.currentTimeMillis() + config.auth.authorizationTimeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(intervalMs);
+                JsonObject poll = api.authPoll(authState, verifier, deviceInfo());
+                String status = Json.str(poll, HttpXBedApi.F_STATUS, "pending");
+                if ("authorized".equals(status)) {
+                    applyTokens(poll);
+                    state = State.AUTHORIZED;
+                    lastError = null;
+                    Logs.info("玄剑授权完成，设备令牌已保存（{}）", token.describe());
+                    return;
+                }
+                if (!"pending".equals(status)) {
+                    state = State.ERROR;
+                    lastError = "授权状态异常：" + status;
+                    return;
+                }
             }
-            applyTokenResponse(new com.google.gson.JsonParser().parse(resp.body).getAsJsonObject());
-
-            exchangeDeviceToken();
-            state = State.AUTHORIZED;
-            lastError = null;
-            Logs.info("玄剑授权完成，设备令牌已保存（{}）", token.describe());
+            state = State.ERROR;
+            lastError = "授权超时（" + (config.auth.authorizationTimeoutMs / 1000L) + " 秒内未完成确认）";
+        } catch (ApiException e) {
+            state = State.ERROR;
+            // 400 / 409：登录请求已失效或被使用，只能重新发起
+            lastError = (e.httpCode == 400 || e.httpCode == 409)
+                    ? "登录请求已失效，请重新登录：" + e.getMessage()
+                    : "授权失败：" + e.getMessage();
+            Logs.error("授权流程失败", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            state = State.ERROR;
+            lastError = "授权被中断";
         } catch (Exception e) {
             state = State.ERROR;
             lastError = e.getMessage();
             Logs.error("授权流程异常", e);
         } finally {
-            if (server != null) {
-                server.stop();
-            }
             pendingAuthUrl = null;
         }
     }
 
-    private String buildAuthorizeUrl(String challenge, String state, String redirectUri) throws IOException {
-        StringBuilder sb = new StringBuilder(config.oauth.authorizeUrl);
-        sb.append(config.oauth.authorizeUrl.contains("?") ? '&' : '?');
-        sb.append("response_type=code");
-        sb.append("&client_id=").append(enc(config.oauth.clientId));
-        sb.append("&redirect_uri=").append(enc(redirectUri));
-        sb.append("&state=").append(enc(state));
-        sb.append("&code_challenge=").append(enc(challenge));
-        sb.append("&code_challenge_method=S256");
-        if (config.oauth.scopes != null && !config.oauth.scopes.trim().isEmpty()) {
-            sb.append("&scope=").append(enc(config.oauth.scopes.trim()));
+    private long pollIntervalMs(JsonObject start) {
+        long seconds = Json.lng(start, HttpXBedApi.F_POLL_INTERVAL_SECONDS, 0L);
+        if (seconds > 0) {
+            return seconds * 1000L;
         }
-        return sb.toString();
+        return Math.max(500L, config.auth.pollIntervalMs);
     }
 
-    private static String enc(String v) throws IOException {
-        return URLEncoder.encode(v == null ? "" : v, "UTF-8");
-    }
-
-    private void refreshAccessToken() throws ApiException {
-        Map<String, String> form = new HashMap<String, String>();
-        form.put("grant_type", "refresh_token");
-        form.put("refresh_token", token.refreshToken);
-        form.put("client_id", config.oauth.clientId);
-        try {
-            Http.Response resp = Http.postForm(config.oauth.tokenUrl, form, null,
-                    config.api.connectTimeoutMs, config.api.readTimeoutMs);
-            if (!resp.ok()) {
-                throw ApiException.http(resp.code, resp.body);
-            }
-            applyTokenResponse(new com.google.gson.JsonParser().parse(resp.body).getAsJsonObject());
-        } catch (IOException e) {
-            throw ApiException.network(e);
+    private void applyTokens(JsonObject obj) throws ApiException {
+        String access = Json.str(obj, HttpXBedApi.F_ACCESS_TOKEN, null);
+        if (access == null || access.isEmpty()) {
+            throw new ApiException("服务端未返回 accessToken", 0, false, false, null);
         }
-    }
+        token.accessToken = access;
+        token.accessExpiresAt = toEpochMillis(Json.str(obj, HttpXBedApi.F_ACCESS_EXPIRES_AT, null));
 
-    private void applyTokenResponse(JsonObject obj) {
-        String access = obj.has("access_token") ? obj.get("access_token").getAsString() : null;
-        String refresh = obj.has("refresh_token") ? obj.get("refresh_token").getAsString() : null;
-        long expiresIn = obj.has("expires_in") ? obj.get("expires_in").getAsLong() : 0L;
-        if (access != null) {
-            token.accessToken = access;
-            token.accessTokenExpiresAt = System.currentTimeMillis() + expiresIn * 1000L;
-        }
-        if (refresh != null) {
+        String refresh = Json.str(obj, HttpXBedApi.F_REFRESH_TOKEN, null);
+        if (refresh != null && !refresh.isEmpty()) {
             token.refreshToken = refresh;
+            token.refreshExpiresAt = toEpochMillis(Json.str(obj, HttpXBedApi.F_REFRESH_EXPIRES_AT, null));
+        }
+        String deviceId = Json.str(obj, HttpXBedApi.F_DEVICE_ID, null);
+        if (deviceId != null && !deviceId.isEmpty()) {
+            token.deviceId = deviceId;
+        }
+
+        JsonObject user = Json.obj(obj, HttpXBedApi.F_USER);
+        if (user.size() > 0) {
+            token.userId = Json.str(user, "id", token.userId);
+            token.username = Json.str(user, "username", token.username);
+            token.nickname = Json.str(user, "nickname", token.nickname);
+            token.gameId = Json.str(user, "gameId", token.gameId);
         }
         store.save(token);
     }
 
-    private void exchangeDeviceToken() throws ApiException {
-        if (token.accessToken == null || token.accessToken.isEmpty()) {
-            throw new ApiException("缺少 OAuth access token", 401, false, true, null);
+    private static long toEpochMillis(String iso) {
+        if (iso == null || iso.isEmpty()) {
+            return 0L;
         }
-        JsonObject resp = api.deviceAuthorize(token.accessToken, deviceName());
-        String dt = resp.has(HttpXBedApi.F_DEVICE_TOKEN) ? resp.get(HttpXBedApi.F_DEVICE_TOKEN).getAsString() : null;
-        if (dt == null || dt.isEmpty()) {
-            throw new ApiException("服务端未返回 deviceToken", 0, false, false, null);
+        try {
+            return Instant.parse(iso).toEpochMilli();
+        } catch (DateTimeParseException e) {
+            Logs.warn("无法解析服务端时间: {}", iso);
+            return 0L;
         }
-        token.deviceToken = dt;
-        long expiresIn = resp.has(HttpXBedApi.F_EXPIRES_IN) ? resp.get(HttpXBedApi.F_EXPIRES_IN).getAsLong() : 0L;
-        token.deviceTokenExpiresAt = System.currentTimeMillis() + expiresIn * 1000L;
-        if (resp.has(HttpXBedApi.F_USER_ID)) {
-            token.userId = resp.get(HttpXBedApi.F_USER_ID).getAsString();
-        }
-        if (resp.has(HttpXBedApi.F_GAME_ID)) {
-            token.gameId = resp.get(HttpXBedApi.F_GAME_ID).getAsString();
-        }
-        if (resp.has(HttpXBedApi.F_DEVICE_ID)) {
-            token.deviceId = resp.get(HttpXBedApi.F_DEVICE_ID).getAsString();
-        }
-        store.save(token);
+    }
+
+    /** 设备信息：服务端 zod 为 strict，多一个字段就 400。 */
+    private JsonObject deviceInfo() {
+        JsonObject device = new JsonObject();
+        device.addProperty("name", deviceName());
+        device.addProperty("platform", platform());
+        device.addProperty("clientVersion", clientVersion());
+        device.addProperty("minecraftVersion", MINECRAFT_VERSION);
+        return device;
     }
 
     private String deviceName() {
-        String os = System.getProperty("os.name", "unknown");
-        String user = System.getProperty("user.name", "player");
-        return "XBed Client (Minecraft 1.12.2, " + os + ", " + user + ")";
+        String name = config.auth.deviceName == null ? "" : config.auth.deviceName.trim();
+        if (name.isEmpty()) {
+            name = DEFAULT_DEVICE_NAME;
+        }
+        return name.length() > 80 ? name.substring(0, 80) : name;
+    }
+
+    private String clientVersion() {
+        String version = config.auth.clientVersion == null ? "" : config.auth.clientVersion.trim();
+        return version.isEmpty() ? DEFAULT_CLIENT_VERSION : version;
+    }
+
+    private static String platform() {
+        String os = System.getProperty("os.name", "unknown").toLowerCase();
+        String value;
+        if (os.contains("win")) {
+            value = "Windows";
+        } else if (os.contains("mac")) {
+            value = "macOS";
+        } else if (os.contains("linux")) {
+            value = "Linux";
+        } else {
+            value = System.getProperty("os.name", "unknown");
+        }
+        return value.length() > 32 ? value.substring(0, 32) : value;
     }
 
     private void openBrowser(String url) {

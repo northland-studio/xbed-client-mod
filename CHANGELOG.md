@@ -17,6 +17,14 @@
 - 新增每步提交脚本 `scripts/commit-step.sh`（自动写入 CHANGELOG 并推送远端）
 - 新增文档：架构说明、ReplayMod 兼容性报告（占位）、API 对接契约（占位）、开发规范、安全声明
 
+### Changed
+
+- 客户端契约改为 XBed 服务端实现（xbed-website `docs/CLIENT-PROTOCOL.md` / `apps/api/src/routes/client.ts`）：
+  授权走 `/api/client/auth/{start,poll,refresh,logout}`（PKCE S256，公共客户端，移除本机 loopback 回调与全部 OAuth 配置），
+  事件走 `GET /api/client/matches/events`（`eventType`/`occurredAt`/`matchStatus`/`participantGameIds`，`hasMore` 连续翻页，cursor=0 快照按 matchId 去重），
+  意向走 `/api/client/matches/{id}/evidence-intent`（比赛结束后登记，kind 为 `replay`/`latest_log`），
+  上传走 `/api/client/matches/{id}/evidence/{replay|log}`（multipart 仅 `file`，必须收到含 `ok`/`evidence` 的 JSON 才算成功）
+
 ### Notes
 
 - ReplayMod 不参与编译期依赖，也不被打包；后续由 Adapter 通过受控反射/官方 API 接入

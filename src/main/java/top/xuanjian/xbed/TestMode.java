@@ -168,7 +168,8 @@ public final class TestMode {
 
     private static void fire(XBedRuntime runtime, MatchEvent.Type type, String matchId) {
         Logs.info("[testmode] 注入事件 {} {}", type, matchId);
-        MatchEvent event = new MatchEvent(type, matchId, "game-" + matchId, "test-server", System.currentTimeMillis(), type.name());
+        MatchEvent event = new MatchEvent(type, matchId, "game-" + matchId, "test-server",
+                System.currentTimeMillis(), type.name(), "live", 1L, "testmode-" + matchId + "-" + type.name());
         final MatchEvent e = event;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null) {

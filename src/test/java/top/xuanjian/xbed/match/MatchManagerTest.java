@@ -18,6 +18,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -78,35 +79,48 @@ public class MatchManagerTest {
     }
 
     private static class NoopApi implements XBedApi {
+        final List<String> intents = new ArrayList<String>();
+
         @Override
-        public JsonObject deviceAuthorize(String oauthAccessToken, String deviceName) {
+        public JsonObject authStart(String codeChallenge, String deviceHint) {
             return new JsonObject();
         }
 
         @Override
-        public JsonObject deviceStatus() {
+        public JsonObject authPoll(String state, String codeVerifier, JsonObject device) {
             return new JsonObject();
         }
 
         @Override
-        public JsonObject fetchEvents(String cursor) {
+        public JsonObject authRefresh(String refreshToken, JsonObject device) {
             return new JsonObject();
         }
 
         @Override
-        public void reportIntent(String matchId) {
+        public void authLogout(String accessToken) {
         }
 
         @Override
-        public JsonObject uploadEvidence(String matchId, String kind, File file, String sha256, String idempotencyKey) {
+        public JsonObject fetchEvents(String cursor, int limit) {
+            return new JsonObject();
+        }
+
+        @Override
+        public void reportIntent(String matchId, String kind) {
+            intents.add(matchId + ":" + kind);
+        }
+
+        @Override
+        public JsonObject uploadEvidence(String matchId, String kind, File file, Map<String, String> extraHeaders) {
             return new JsonObject();
         }
     }
 
+    private final NoopApi api = new NoopApi();
+
     private MatchManager build(FakeAdapter adapter) {
         ClientConfig config = new ClientConfig();
         TaskStore store = new TaskStore(new File(tmp.getRoot(), "tasks"));
-        NoopApi api = new NoopApi();
         AuthManager auth = new AuthManager(config, new TokenStore(new File(tmp.getRoot(), "token.json")), api);
         UploadQueue queue = new UploadQueue(api, auth, store, config);
         return new MatchManager(config, store, adapter, queue, api, Runnable::run,
@@ -114,7 +128,13 @@ public class MatchManagerTest {
     }
 
     private static MatchEvent event(MatchEvent.Type type, String matchId) {
-        return new MatchEvent(type, matchId, "g", "s", System.currentTimeMillis(), type.name());
+        return new MatchEvent(type, matchId, "g", "s", System.currentTimeMillis(), type.name(),
+                "live", 1L, "evt-" + matchId + "-" + type.name());
+    }
+
+    private static MatchEvent event(MatchEvent.Type type, String matchId, String matchStatus) {
+        return new MatchEvent(type, matchId, "g", "s", System.currentTimeMillis(), type.name(),
+                matchStatus, 1L, "evt-" + matchId + "-" + type.name());
     }
 
     @Test
@@ -171,6 +191,7 @@ public class MatchManagerTest {
         assertNotNull(m1);
         assertEquals(MatchTask.CaptureQuality.PARTIAL, m1.quality());
         assertTrue(m1.note.contains("缺少结束事件"));
+        assertTrue(m1.recordingAbnormal);
 
         MatchTask m2 = manager.currentTask();
         assertNotNull(m2);
@@ -200,6 +221,74 @@ public class MatchManagerTest {
         assertNotNull(t);
         assertEquals(MatchTask.CaptureQuality.PARTIAL, t.quality());
         assertNull(manager.currentTask());
+        manager.shutdown();
+    }
+
+    @Test
+    public void nonLiveMatchStartIsIgnored() {
+        FakeAdapter adapter = new FakeAdapter(tmp.getRoot());
+        MatchManager manager = build(adapter);
+        manager.onSessionStart();
+        int markersAfterSession = adapter.markers.size();
+
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "pending-1", "pending"));
+
+        assertEquals(markersAfterSession, adapter.markers.size());
+        assertTrue(manager.allTasks().isEmpty());
+        assertNull(manager.currentTask());
+        manager.shutdown();
+    }
+
+    @Test
+    public void repeatedSnapshotDoesNotReopenFinishedMatch() {
+        FakeAdapter adapter = new FakeAdapter(tmp.getRoot());
+        MatchManager manager = build(adapter);
+        manager.onSessionStart();
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+        manager.onEvent(event(MatchEvent.Type.MATCH_END, "m1"));
+        int markersAfterEnd = adapter.markers.size();
+
+        // cursor=0 时服务端每轮重发快照
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+
+        assertEquals(markersAfterEnd, adapter.markers.size());
+        assertEquals(1, manager.allTasks().size());
+        assertNull(manager.currentTask());
+        manager.shutdown();
+    }
+
+    @Test
+    public void snapshotForRunningMatchDoesNotRestartRecording() {
+        FakeAdapter adapter = new FakeAdapter(tmp.getRoot());
+        MatchManager manager = build(adapter);
+        manager.onSessionStart();
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+        int markersAfterStart = adapter.markers.size();
+
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+
+        assertEquals(markersAfterStart, adapter.markers.size());
+        assertEquals(1, manager.allTasks().size());
+        assertNotNull(manager.currentTask());
+        manager.shutdown();
+    }
+
+    @Test
+    public void reportsReplayIntentAfterMatchEnds() throws Exception {
+        FakeAdapter adapter = new FakeAdapter(tmp.getRoot());
+        MatchManager manager = build(adapter);
+        manager.onSessionStart();
+        manager.onEvent(event(MatchEvent.Type.MATCH_START, "m1"));
+        manager.onEvent(event(MatchEvent.Type.MATCH_END, "m1"));
+
+        // 意向登记在 io 线程里发，等它落地
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (api.intents.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L);
+        }
+        assertEquals(1, api.intents.size());
+        assertEquals("m1:replay", api.intents.get(0));
         manager.shutdown();
     }
 }

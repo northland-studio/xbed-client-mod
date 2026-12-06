@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import top.xuanjian.xbed.api.ApiException;
 import top.xuanjian.xbed.api.XBedApi;
 import top.xuanjian.xbed.auth.AuthManager;
+import top.xuanjian.xbed.util.Json;
 import top.xuanjian.xbed.util.Logs;
 
 import java.util.ArrayList;
@@ -31,6 +32,10 @@ public class EventPoller {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread thread;
+
+    private static final int PAGE_LIMIT = 50;
+    /** hasMore 连续翻页上限，避免服务端游标不前进时死循环。 */
+    private static final int MAX_PAGES_PER_ROUND = 20;
 
     private volatile boolean inSession;
     private volatile long pollIntervalMs = 5000L;
@@ -98,25 +103,34 @@ public class EventPoller {
     private void pollOnce() {
         String cursor = cursorStore.get();
         try {
-            JsonObject resp = api.fetchEvents(cursor);
-            JsonArray events = resp.has("events") ? resp.getAsJsonArray("events") : new JsonArray();
-            List<MatchEvent> parsed = new ArrayList<MatchEvent>();
-            for (JsonElement e : events) {
-                if (e != null && e.isJsonObject()) {
-                    parsed.add(MatchEvent.parse(e.getAsJsonObject()));
+            // hasMore 时立刻再拉一页，不等下一个轮询周期
+            for (int page = 0; page < MAX_PAGES_PER_ROUND; page++) {
+                JsonObject resp = api.fetchEvents(cursor, PAGE_LIMIT);
+                JsonArray events = resp.has("events") ? resp.getAsJsonArray("events") : new JsonArray();
+                List<MatchEvent> parsed = new ArrayList<MatchEvent>();
+                String username = localUsername();
+                for (JsonElement e : events) {
+                    if (e != null && e.isJsonObject()) {
+                        parsed.add(MatchEvent.parse(e.getAsJsonObject(), username));
+                    }
                 }
-            }
-            for (MatchEvent event : parsed) {
-                try {
-                    listener.onEvent(event);
-                } catch (RuntimeException ex) {
-                    Logs.error("处理赛事事件失败: " + event, ex);
+                for (MatchEvent event : parsed) {
+                    try {
+                        listener.onEvent(event);
+                    } catch (RuntimeException ex) {
+                        Logs.error("处理赛事事件失败: " + event, ex);
+                    }
                 }
-            }
-            String next = resp.has("cursor") && !resp.get("cursor").isJsonNull()
-                    ? resp.get("cursor").getAsString() : cursor;
-            if (next != null) {
-                cursorStore.set(next);
+                String next = resp.has("cursor") && !resp.get("cursor").isJsonNull()
+                        ? resp.get("cursor").getAsString() : cursor;
+                boolean hasMore = Json.bool(resp, "hasMore", false);
+                if (next != null) {
+                    cursorStore.set(next);
+                }
+                if (!hasMore || next == null || next.equals(cursor)) {
+                    break;
+                }
+                cursor = next;
             }
             backoffMs = 0L;
             lastError = null;
@@ -130,6 +144,16 @@ public class EventPoller {
             backoffMs = backoffMs <= 0 ? 2000L : Math.min(backoffMs * 2, 60000L);
             lastError = e.getMessage();
             Logs.warn("事件轮询失败（{}），{} ms 后重试", e.getMessage(), String.valueOf(backoffMs));
+        }
+    }
+
+    private static String localUsername() {
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            return mc == null || mc.getSession() == null ? null : mc.getSession().getUsername();
+        } catch (Throwable ignored) {
+            // 非客户端环境（单元测试）
+            return null;
         }
     }
 

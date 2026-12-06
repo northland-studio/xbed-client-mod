@@ -65,9 +65,9 @@ public final class XBedRuntime implements GuiXBedConfig.Host {
             config.save(configFile);
         }
 
-        // HttpXBedApi 需要读设备令牌，AuthManager 又需要 api：用一次性 holder 打破循环
+        // HttpXBedApi 需要读 access 令牌，AuthManager 又需要 api：用一次性 holder 打破循环
         final AuthManager[] holder = new AuthManager[1];
-        api = new HttpXBedApi(config, () -> holder[0] == null ? null : holder[0].deviceToken());
+        api = new HttpXBedApi(config, () -> holder[0] == null ? null : holder[0].accessToken());
         auth = new AuthManager(config, new TokenStore(new File(root, "auth/token.json")), api);
         holder[0] = auth;
 
@@ -165,8 +165,8 @@ public final class XBedRuntime implements GuiXBedConfig.Host {
 
     @Override
     public void login() {
-        if (!config.isOAuthConfigured()) {
-            Logs.warn("OAuth 未配置，无法登录（请在 xbed/config.json 填写玄剑授权地址）");
+        if (!config.isAuthConfigured()) {
+            Logs.warn("XBed 服务地址未配置，无法登录（请在 xbed/config.json 填写 api.baseUrl）");
             return;
         }
         auth.loginAsync();

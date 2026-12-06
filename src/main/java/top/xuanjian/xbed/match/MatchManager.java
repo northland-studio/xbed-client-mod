@@ -164,15 +164,27 @@ public class MatchManager {
                 }
                 state = UiState.WAITING_MATCH;
                 break;
-            case SERVER_DOWN:
-                statusDetail = "赛事服务端通知：比赛服务器异常";
-                break;
             default:
                 break;
         }
     }
 
     private void onMatchStart(MatchEvent event) {
+        // 只有服务端标为 live 的比赛才允许开录：pending 是已结束待审核，误开会被快照反复触发
+        if (!event.isLive()) {
+            Logs.info("忽略非进行中的比赛开始事件（matchStatus={}）: {}", event.matchStatus, event.matchId);
+            return;
+        }
+        // cursor=0 时服务端每轮都会重发快照，按 matchId 去重
+        MatchTask known = event.matchId == null ? null : store.get(event.matchId);
+        if (known != null && known.endedAt > 0) {
+            Logs.info("忽略已结束比赛的重复开始事件: {}", event.matchId);
+            return;
+        }
+        if (current != null && event.matchId != null && event.matchId.equals(current.matchId)) {
+            Logs.info("忽略正在进行比赛的重复开始事件: {}", event.matchId);
+            return;
+        }
         if (current != null) {
             // 上一场没收到结束事件：按部分证据收尾，绝不把两场混进一份
             closeMatch("上一场缺少结束事件", MatchTask.CaptureQuality.PARTIAL, true);
@@ -204,8 +216,6 @@ public class MatchManager {
         logMark = new LogCollector(logFile(), config.capture.maxLogBytes).mark();
         state = UiState.RECORDING;
         statusDetail = "录制中: " + task.matchId;
-
-        io.submit(() -> reportIntent(task.matchId));
     }
 
     private void onMatchEnd(MatchEvent event) {
@@ -229,6 +239,7 @@ public class MatchManager {
         task.endedAt = System.currentTimeMillis();
         task.markerEnd = replay.currentDuration();
         task.quality(forcePartial ? MatchTask.CaptureQuality.PARTIAL : quality);
+        task.recordingAbnormal = forcePartial;
         task.note = note;
 
         if (config.capture.logCapture) {
@@ -240,6 +251,11 @@ public class MatchManager {
         awaitingReplay.add(task);
         lastCutAt = Math.max(lastCutAt, Math.max(0, task.markerEnd));
         pendingSplit = true;
+
+        // 服务端只在比赛结束后才接受意向登记（宽限期从 ended_at 起算），切片来不及渲染时靠它兜底
+        final String matchId = task.matchId;
+        final boolean withLog = config.capture.logCapture;
+        io.submit(() -> reportIntent(matchId, withLog));
     }
 
     private void sliceLog(MatchTask task) {
@@ -251,6 +267,7 @@ public class MatchManager {
         File out = new File(evidenceDir, task.matchId.replaceAll("[^A-Za-z0-9._-]", "_") + ".log");
         LogCollector collector = new LogCollector(new File(logMark.path), config.capture.maxLogBytes);
         LogCollector.Slice slice = collector.sliceTo(out, logMark);
+        task.logIntegrity = slice.complete ? "complete" : "truncated";
         if (slice.complete && slice.bytes > 0) {
             task.logPath = out.getAbsolutePath();
             task.logSha256 = ReplayOutputs.sha256OrNull(out);
@@ -310,13 +327,21 @@ public class MatchManager {
 
     // ------------------------------------------------------------------ helpers
 
-    private void reportIntent(String matchId) {
+    private void reportIntent(String matchId, boolean withLog) {
+        sendIntent(matchId, "replay");
+        if (withLog) {
+            // 意向的 kind 是 latest_log，上传路径段是 log，两者不一样
+            sendIntent(matchId, "latest_log");
+        }
+    }
+
+    private void sendIntent(String matchId, String kind) {
         try {
-            api.reportIntent(matchId);
+            api.reportIntent(matchId, kind);
         } catch (ApiException e) {
-            Logs.warn("提交证据意向失败（不影响录制）: {}", e.getMessage());
+            Logs.warn("提交证据意向失败（不影响录制）: kind={} {}", kind, e.getMessage());
         } catch (Throwable t) {
-            Logs.warn("提交证据意向异常: {}", t.toString());
+            Logs.warn("提交证据意向异常: kind=" + kind + " " + t.toString());
         }
     }
 

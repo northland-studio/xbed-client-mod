@@ -49,6 +49,10 @@ public class MatchTask {
     public String replaySha256;
     public String logPath;
     public String logSha256;
+    /** complete | truncated，随 X-XBed-Log-Integrity 上报。 */
+    public String logIntegrity = "";
+    /** 录制过程异常（缺结束事件 / 断线 / 服务端判异常），随 X-XBed-Recording-Abnormal 上报。 */
+    public boolean recordingAbnormal;
 
     public String uploadStatus = UploadStatus.WAITING_REPLAY.name();
     public String captureQuality = CaptureQuality.UNKNOWN.name();
