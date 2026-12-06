@@ -234,11 +234,33 @@ if (project.hasProperty('xbedHeadless')) {
                 // 生产环境靠 SRG 名直接命中，dev 环境必须靠 refmap 映射到 MCP 名。
                 def ASM = org.objectweb.asm.Opcodes.ASM5
                 def synthesized = [:]
+                def unresolved = []
                 def addEntry = { String cn, String key, String value ->
                     def map = synthesized[cn] ?: (synthesized[cn] = [:])
                     if (!map.containsKey(key)) {
                         map[key] = value
                     }
+                }
+                // 同一个 SRG 名可能出现在多个 owner：优先取 @Mixin 的目标类，其次要求 MCP 名一致
+                def pickMethod = { List cands, Set targets ->
+                    if (cands.size() == 1) {
+                        return cands[0]
+                    }
+                    def byTarget = cands.findAll { targets.contains(it.owner) }
+                    if (byTarget.size() == 1) {
+                        return byTarget[0]
+                    }
+                    return cands.collect { it.mcp }.unique().size() == 1 ? cands[0] : null
+                }
+                def pickField = { List cands, Set targets ->
+                    if (cands.size() == 1) {
+                        return cands[0]
+                    }
+                    def byTarget = cands.findAll { targets.contains(it.owner) }
+                    if (byTarget.size() == 1) {
+                        return byTarget[0]
+                    }
+                    return cands.collect { it.mcp }.unique().size() == 1 ? cands[0] : null
                 }
 
                 entries.each { String name, byte[] bytes ->
@@ -246,11 +268,14 @@ if (project.hasProperty('xbedHeadless')) {
                         return
                     }
                     def strings = []
+                    def types = []
                     def declared = []
                     def collector = new org.objectweb.asm.AnnotationVisitor(ASM) {
                         void visit(String n, Object value) {
                             if (value instanceof String) {
                                 strings << value
+                            } else if (value instanceof org.objectweb.asm.Type) {
+                                types << value.internalName
                             }
                         }
 
@@ -286,24 +311,33 @@ if (project.hasProperty('xbedHeadless')) {
 
                     String cn = reader.getClassName()
                     def keys = existingKeys[cn] ?: ([] as Set)
+                    Set targets = types as Set
 
                     declared.each { m ->
                         if (!SRG.matcher(m.name).matches() || keys.contains(m.name)) {
                             return
                         }
                         if (m.kind == 'method') {
-                            def cands = (methodsBySrg[m.name] ?: []).findAll { it.desc == m.desc }
-                            if (cands.size() == 1) {
-                                String value = "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}"
+                            def all = (methodsBySrg[m.name] ?: [])
+                            def chosen = pickMethod(all.findAll { it.desc == m.desc }, targets)
+                            if (chosen != null) {
+                                String value = "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}"
                                 addEntry(cn, m.name + m.desc, value)
                                 addEntry(cn, m.name, value)
+                            } else {
+                                unresolved << "method ${cn}#${m.name}${m.desc} 候选=" +
+                                        all.collect { it.owner + '/' + it.mcp + it.desc }
                             }
                         } else {
-                            def cands = (fieldsBySrg[m.name] ?: [])
-                            if (cands.size() == 1) {
-                                String value = "${cands[0].mcp}:${m.desc}"
+                            def all = (fieldsBySrg[m.name] ?: [])
+                            def chosen = pickField(all, targets)
+                            if (chosen != null) {
+                                String value = "${chosen.mcp}:${m.desc}"
                                 addEntry(cn, m.name, value)
                                 addEntry(cn, m.name + ':' + m.desc, value)
+                            } else {
+                                unresolved << "field ${cn}#${m.name}:${m.desc} 候选=" +
+                                        all.collect { it.owner + '/' + it.mcp }
                             }
                         }
                     }
@@ -321,6 +355,8 @@ if (project.hasProperty('xbedHeadless')) {
                                 String mapped = methodByKey[mOwner + '/' + mName + mDesc]
                                 if (mapped != null) {
                                     addEntry(cn, s, "L${mOwner};${mapped}${mDesc}")
+                                } else {
+                                    unresolved << "注解 ${cn} ${s}"
                                 }
                             }
                             return
@@ -329,17 +365,22 @@ if (project.hasProperty('xbedHeadless')) {
                         if (nref.matches()) {
                             String nName = nref.group(1)
                             if (SRG.matcher(nName).matches()) {
-                                def cands = (methodsBySrg[nName] ?: []).findAll { it.desc == nref.group(2) }
-                                if (cands.size() == 1) {
-                                    addEntry(cn, s, "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}")
+                                def chosen = pickMethod(
+                                        (methodsBySrg[nName] ?: []).findAll { it.desc == nref.group(2) }, targets)
+                                if (chosen != null) {
+                                    addEntry(cn, s, "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}")
+                                } else {
+                                    unresolved << "注解 ${cn} ${s}"
                                 }
                             }
                             return
                         }
                         if (SRG.matcher(s).matches()) {
-                            def cands = (methodsBySrg[s] ?: [])
-                            if (cands.size() == 1) {
-                                addEntry(cn, s, "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}")
+                            def chosen = pickMethod((methodsBySrg[s] ?: []), targets)
+                            if (chosen != null) {
+                                addEntry(cn, s, "L${chosen.owner};${chosen.mcp}${chosen.mcpDesc}")
+                            } else {
+                                unresolved << "注解 ${cn} ${s}"
                             }
                         }
                     }
@@ -383,7 +424,8 @@ if (project.hasProperty('xbedHeadless')) {
                 java.nio.file.Files.move(tmp.toPath(), rmDeobf.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
-                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名并改写 refmap（补 ${added} 条）: ${rmDeobf.absolutePath}")
+                logger.lifecycle("[xbed] ReplayMod 已重映射为 MCP 名并改写 refmap（补 ${added} 条，未解析 ${unresolved.size()} 条）: ${rmDeobf.absolutePath}")
+                unresolved.take(40).each { logger.lifecycle("[xbed] 未解析: ${it}") }
             }
         }
 
