@@ -291,7 +291,7 @@ if (project.hasProperty('xbedHeadless')) {
                         }
                         m.visibleAnnotations?.each { rewriteAnnotation.call(it) }
                         m.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
-                        m.insts?.each { ins ->
+                        m.instructions?.each { ins ->
                             if (ins instanceof org.objectweb.asm.tree.MethodInsnNode) {
                                 if (SRG.matcher(ins.name).matches()) {
                                     ins.name = mapMemberName(ins.owner, ins.name, ins.desc, false)
