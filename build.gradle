@@ -314,22 +314,22 @@ if (project.hasProperty('xbedHeadless')) {
                         }
                         def mref = (s =~ /^L([^;]+);([^(]+)(\(.*)$/)
                         if (mref.matches()) {
-                            String owner = mref.group(1)
-                            String name = mref.group(2)
-                            String desc = mref.group(3)
-                            if (SRG.matcher(name).matches()) {
-                                String mapped = methodByKey[owner + '/' + name + desc]
+                            String mOwner = mref.group(1)
+                            String mName = mref.group(2)
+                            String mDesc = mref.group(3)
+                            if (SRG.matcher(mName).matches()) {
+                                String mapped = methodByKey[mOwner + '/' + mName + mDesc]
                                 if (mapped != null) {
-                                    addEntry(cn, s, "L${owner};${mapped}${desc}")
+                                    addEntry(cn, s, "L${mOwner};${mapped}${mDesc}")
                                 }
                             }
                             return
                         }
                         def nref = (s =~ /^([A-Za-z0-9_$]+)(\(.*)$/)
                         if (nref.matches()) {
-                            String name = nref.group(1)
-                            if (SRG.matcher(name).matches()) {
-                                def cands = (methodsBySrg[name] ?: []).findAll { it.desc == nref.group(2) }
+                            String nName = nref.group(1)
+                            if (SRG.matcher(nName).matches()) {
+                                def cands = (methodsBySrg[nName] ?: []).findAll { it.desc == nref.group(2) }
                                 if (cands.size() == 1) {
                                     addEntry(cn, s, "L${cands[0].owner};${cands[0].mcp}${cands[0].mcpDesc}")
                                 }
