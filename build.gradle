@@ -143,66 +143,71 @@ if (project.hasProperty('xbedHeadless')) {
                 def SRG = ~/^(func|field)_\d+_.*/
 
                 def unresolved = []
+                // 注意：Groovy 的 "a${b}" 是 GString，ASM / Gson 只认 java.lang.String，必须 toString()
                 def mapMemberName = { String owner, String mName, String mDesc, boolean isField ->
                     if (!SRG.matcher(mName).matches()) {
-                        return mName
+                        return mName.toString()
                     }
                     if (!isField) {
                         String exact = methodByKey[owner + '/' + mName + mDesc]
                         if (exact != null) {
-                            return exact
+                            return exact.toString()
                         }
                         def all = (methodsBySrg[mName] ?: [])
                         def byOwner = all.findAll { it.owner == owner }
                         if (byOwner.size() == 1) {
-                            return byOwner[0].mcp
+                            return byOwner[0].mcp.toString()
                         }
                         def uniq = all.collect { it.mcp }.unique()
                         if (uniq.size() == 1) {
-                            return uniq[0]
+                            return uniq[0].toString()
                         }
                         unresolved << "method ${owner}#${mName}${mDesc} 候选=${all.collect { it.owner + '/' + it.mcp }}"
-                        return mName
+                        return mName.toString()
                     }
                     String exactField = fieldByKey[owner + '/' + mName]
                     if (exactField != null) {
-                        return exactField
+                        return exactField.toString()
                     }
                     def allFields = (fieldsBySrg[mName] ?: [])
                     def fieldsByOwner = allFields.findAll { it.owner == owner }
                     if (fieldsByOwner.size() == 1) {
-                        return fieldsByOwner[0].mcp
+                        return fieldsByOwner[0].mcp.toString()
                     }
                     def uniqFields = allFields.collect { it.mcp }.unique()
                     if (uniqFields.size() == 1) {
-                        return uniqFields[0]
+                        return uniqFields[0].toString()
                     }
                     unresolved << "field ${owner}#${mName} 候选=${allFields.collect { it.owner + '/' + it.mcp }}"
-                    return mName
+                    return mName.toString()
                 }
 
                 // 字符串里的成员引用：注解 method=/target=、反射用的名字等
                 def mapRefString = { String s ->
                     def mref = (s =~ /^L([^;]+);([^(]+)(\(.*)$/)
                     if (mref.matches()) {
-                        return "L${mref.group(1)};${mapMemberName(mref.group(1), mref.group(2), mref.group(3), false)}${mref.group(3)}"
+                        return ("L" + mref.group(1) + ';' +
+                                mapMemberName(mref.group(1), mref.group(2), mref.group(3), false) +
+                                mref.group(3)).toString()
                     }
                     def fref = (s =~ /^L([^;]+);([A-Za-z0-9_$]+):(.+)$/)
                     if (fref.matches()) {
-                        return "L${fref.group(1)};${mapMemberName(fref.group(1), fref.group(2), fref.group(3), true)}:${fref.group(3)}"
+                        return ("L" + fref.group(1) + ';' +
+                                mapMemberName(fref.group(1), fref.group(2), fref.group(3), true) +
+                                ':' + fref.group(3)).toString()
                     }
                     def nref = (s =~ /^([A-Za-z0-9_$]+)(\(.*)$/)
                     if (nref.matches()) {
-                        return mapMemberName(null, nref.group(1), nref.group(2), false) + nref.group(2)
+                        return (mapMemberName(null, nref.group(1), nref.group(2), false) + nref.group(2)).toString()
                     }
                     def dref = (s =~ /^([A-Za-z0-9_$]+):(.+)$/)
                     if (dref.matches()) {
-                        return mapMemberName(null, dref.group(1), dref.group(2), true) + ':' + dref.group(2)
+                        return (mapMemberName(null, dref.group(1), dref.group(2), true) + ':' + dref.group(2)).toString()
                     }
                     if (SRG.matcher(s).matches()) {
-                        return mapMemberName(null, s, null, false)
+                        return mapMemberName(null, s, null, false).toString()
                     }
-                    return s
+                    return s.toString()
                 }
 
                 // ---- 2. SpecialSource 整体重映射（按 owner 精确匹配） ----
@@ -269,48 +274,57 @@ if (project.hasProperty('xbedHeadless')) {
                     if (!entryName.endsWith('.class')) {
                         return
                     }
-                    def cn = new org.objectweb.asm.tree.ClassNode()
-                    new org.objectweb.asm.ClassReader(bytes).accept(cn, 0)
-
-                    cn.visibleAnnotations?.each { rewriteAnnotation.call(it) }
-                    cn.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
-
-                    cn.fields.each { f ->
-                        if (SRG.matcher(f.name).matches()) {
-                            f.name = mapMemberName(cn.name, f.name, f.desc, true)
-                            renamed++
-                        }
-                        f.visibleAnnotations?.each { rewriteAnnotation.call(it) }
-                        f.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+                    // 没有 SRG 名的类原样保留，避免无谓的 ASM 往返
+                    String raw = new String(bytes, 'ISO-8859-1')
+                    if (!raw.contains('func_') && !raw.contains('field_')) {
+                        return
                     }
+                    try {
+                        def cn = new org.objectweb.asm.tree.ClassNode()
+                        new org.objectweb.asm.ClassReader(bytes).accept(cn, 0)
 
-                    cn.methods.each { m ->
-                        if (SRG.matcher(m.name).matches()) {
-                            m.name = mapMemberName(cn.name, m.name, m.desc, false)
-                            renamed++
+                        cn.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                        cn.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+
+                        cn.fields.each { f ->
+                            if (SRG.matcher(f.name).matches()) {
+                                f.name = mapMemberName(cn.name, f.name, f.desc, true)
+                                renamed++
+                            }
+                            f.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                            f.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
                         }
-                        m.visibleAnnotations?.each { rewriteAnnotation.call(it) }
-                        m.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
-                        m.instructions?.each { ins ->
-                            if (ins instanceof org.objectweb.asm.tree.MethodInsnNode) {
-                                if (SRG.matcher(ins.name).matches()) {
-                                    ins.name = mapMemberName(ins.owner, ins.name, ins.desc, false)
-                                }
-                            } else if (ins instanceof org.objectweb.asm.tree.FieldInsnNode) {
-                                if (SRG.matcher(ins.name).matches()) {
-                                    ins.name = mapMemberName(ins.owner, ins.name, ins.desc, true)
-                                }
-                            } else if (ins instanceof org.objectweb.asm.tree.LdcInsnNode) {
-                                if (ins.cst instanceof String) {
-                                    ins.cst = mapRefString((String) ins.cst)
+
+                        cn.methods.each { m ->
+                            if (SRG.matcher(m.name).matches()) {
+                                m.name = mapMemberName(cn.name, m.name, m.desc, false)
+                                renamed++
+                            }
+                            m.visibleAnnotations?.each { rewriteAnnotation.call(it) }
+                            m.invisibleAnnotations?.each { rewriteAnnotation.call(it) }
+                            m.instructions?.each { ins ->
+                                if (ins instanceof org.objectweb.asm.tree.MethodInsnNode) {
+                                    if (SRG.matcher(ins.name).matches()) {
+                                        ins.name = mapMemberName(ins.owner, ins.name, ins.desc, false)
+                                    }
+                                } else if (ins instanceof org.objectweb.asm.tree.FieldInsnNode) {
+                                    if (SRG.matcher(ins.name).matches()) {
+                                        ins.name = mapMemberName(ins.owner, ins.name, ins.desc, true)
+                                    }
+                                } else if (ins instanceof org.objectweb.asm.tree.LdcInsnNode) {
+                                    if (ins.cst instanceof String) {
+                                        ins.cst = mapRefString((String) ins.cst)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    def cw = new org.objectweb.asm.ClassWriter(0)
-                    cn.accept(cw)
-                    entries[entryName] = cw.toByteArray()
+                        def cw = new org.objectweb.asm.ClassWriter(0)
+                        cn.accept(cw)
+                        entries[entryName] = cw.toByteArray()
+                    } catch (Throwable t) {
+                        unresolved << "class ${entryName} 改名失败: ${t}"
+                    }
                 }
 
                 // ---- 5. refmap：key / value 统一成 MCP 名 ----
