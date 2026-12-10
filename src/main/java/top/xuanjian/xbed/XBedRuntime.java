@@ -61,9 +61,10 @@ public final class XBedRuntime implements GuiXBedConfig.Host {
         configFile = new File(root, "config.json");
         config = ClientConfig.load(configFile);
         if (!configFile.isFile()) {
-            // 首次运行生成空白模板：地址留空，等服主填写，绝不猜测
+            // 仅首次运行生成模板；已存在的配置绝不覆盖，避免手改内容被冲掉
             config.save(configFile);
         }
+        Logs.info("XBed 配置: {}（服务地址 {}）", configFile.getAbsolutePath(), config.api.baseUrl);
 
         // HttpXBedApi 需要读 access 令牌，AuthManager 又需要 api：用一次性 holder 打破循环
         final AuthManager[] holder = new AuthManager[1];
@@ -170,6 +171,11 @@ public final class XBedRuntime implements GuiXBedConfig.Host {
             return;
         }
         auth.loginAsync();
+    }
+
+    @Override
+    public boolean openAuthUrl() {
+        return auth.openPendingAuthUrl();
     }
 
     @Override

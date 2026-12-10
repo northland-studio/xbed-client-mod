@@ -13,15 +13,17 @@ import static org.junit.Assert.assertTrue;
 
 public class ClientConfigTest {
 
+    private static final String DEFAULT_BASE_URL = "https://xbed.xuanjian.top";
+
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
     @Test
-    public void defaultsHaveNoGuessedEndpoints() {
+    public void defaultsPointAtProductionService() {
         ClientConfig cfg = new ClientConfig();
-        assertFalse(cfg.isApiConfigured());
-        assertFalse(cfg.isAuthConfigured());
-        assertEquals("", cfg.api.baseUrl);
+        assertEquals(DEFAULT_BASE_URL, cfg.api.baseUrl);
+        assertTrue(cfg.isApiConfigured());
+        assertTrue(cfg.isAuthConfigured());
         assertNull(cfg.resolveLogDirOverride());
         assertTrue(cfg.capture.autoRecord);
         assertTrue(cfg.capture.autoUpload);
@@ -42,7 +44,7 @@ public class ClientConfigTest {
     @Test
     public void missingFileFallsBackToDefaults() {
         ClientConfig cfg = ClientConfig.load(new File(tmp.getRoot(), "nope.json"));
-        assertFalse(cfg.isApiConfigured());
+        assertEquals(DEFAULT_BASE_URL, cfg.api.baseUrl);
     }
 
     @Test
@@ -56,6 +58,7 @@ public class ClientConfigTest {
         cfg.save(file);
 
         ClientConfig loaded = ClientConfig.load(file);
+        assertEquals("https://xbed.example.test", loaded.api.baseUrl);
         assertTrue(loaded.isApiConfigured());
         assertTrue("授权只依赖 api.baseUrl", loaded.isAuthConfigured());
         assertEquals("我的电脑", loaded.auth.deviceName);
@@ -70,16 +73,19 @@ public class ClientConfigTest {
                 "{\"oauth\":{\"clientId\":\"old\",\"redirectPort\":17667},\"api\":{\"baseUrl\":\"https://a.test\"}}");
         ClientConfig cfg = ClientConfig.load(file);
         assertTrue(cfg.isAuthConfigured());
+        assertEquals("https://a.test", cfg.api.baseUrl);
         assertEquals(2000, cfg.auth.pollIntervalMs);
     }
 
     @Test
-    public void corruptFileFallsBackToDefaults() throws Exception {
+    public void corruptFileIsBackedUpAndFallsBackToDefaults() throws Exception {
         File file = tmp.newFile("config.json");
         top.xuanjian.xbed.util.Io.writeAtomic(file, "{ broken");
         ClientConfig cfg = ClientConfig.load(file);
-        assertFalse(cfg.isApiConfigured());
+        assertEquals(DEFAULT_BASE_URL, cfg.api.baseUrl);
         assertTrue(cfg.capture.autoRecord);
+        assertFalse("损坏的配置文件必须先备份，不能原地覆盖", file.isFile());
+        assertTrue(new File(tmp.getRoot(), "config.json.broken").isFile());
     }
 
     @Test

@@ -19,7 +19,7 @@ import java.util.concurrent.Executors;
  * 玄剑账号授权（XBed 服务端中转的 Authorization Code + PKCE S256，公共客户端）。
  *
  * <p>流程：本地生成 verifier/challenge → POST /api/client/auth/start 拿 state + authorizeUrl
- * → 打开系统浏览器 → 轮询 POST /api/client/auth/poll（code_verifier 只在这里提交）
+ * → 用户在界面点击「打开授权页面」→ 轮询 POST /api/client/auth/poll（code_verifier 只在这里提交）
  * → 保存设备令牌。access 过期前用 refresh 轮换；refresh 被重放时服务端整族撤销，客户端清本地令牌重新授权。</p>
  *
  * <p>所有网络操作在后台线程，绝不在 Minecraft 主线程执行。</p>
@@ -106,6 +106,19 @@ public class AuthManager {
         return pendingAuthUrl;
     }
 
+    /**
+     * 由界面按钮触发：打开待确认的授权页面。
+     * 不再在后台线程自动拉浏览器（无头/远程环境下经常失败），改成用户点一下才打开。
+     */
+    public boolean openPendingAuthUrl() {
+        String url = pendingAuthUrl;
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        openBrowser(url);
+        return true;
+    }
+
     public void loginAsync() {
         if (state == State.AUTHORIZING) {
             return;
@@ -185,7 +198,7 @@ public class AuthManager {
             }
 
             pendingAuthUrl = authorizeUrl;
-            openBrowser(authorizeUrl);
+            Logs.info("授权链接已就绪，请在客户端界面点击「打开授权页面」: {}", authorizeUrl);
 
             long intervalMs = pollIntervalMs(start);
             long deadline = System.currentTimeMillis() + config.auth.authorizationTimeoutMs;

@@ -2,6 +2,10 @@ package top.xuanjian.xbed;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.server.MinecraftServer;
+import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.common.MinecraftForge;
@@ -61,7 +65,33 @@ public final class XBedClient {
         MinecraftForge.EVENT_BUS.register(this);
         openConfigKey = new KeyBinding("key.xbed.config", KeyConflictContext.IN_GAME, Keyboard.KEY_K, "key.categories.xbed");
         ClientRegistry.registerKeyBinding(openConfigKey);
+        // 客户端指令：/xbedclient 直接打开设置界面（Mod 列表的 Config 按钮同样可用）
+        ClientCommandHandler.instance.registerCommand(new CommandBase() {
+            @Override
+            public String getName() {
+                return "xbedclient";
+            }
+
+            @Override
+            public String getUsage(ICommandSender sender) {
+                return "/xbedclient";
+            }
+
+            @Override
+            public void execute(MinecraftServer server, ICommandSender sender, String[] args) {
+                if (runtime == null) {
+                    return;
+                }
+                Minecraft.getMinecraft().addScheduledTask(runtime::openConfigGui);
+            }
+
+            @Override
+            public int getRequiredPermissionLevel() {
+                return 0;
+            }
+        });
         LOGGER.info("{} 加载完成：默认自动录制 + 赛事标记 + 自动上传（日志采集需显式授权）", NAME);
+        LOGGER.info("设置界面入口：Mod 列表的 Config 按钮、指令 /xbedclient、按键 K");
     }
 
     // ------------------------------------------------------------------ Forge 事件
